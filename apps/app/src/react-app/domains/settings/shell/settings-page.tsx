@@ -2,6 +2,7 @@
 import type * as React from "react";
 import {
   ArrowLeft,
+  Brain,
   Bug,
   Cable,
   ChevronDown,
@@ -11,6 +12,7 @@ import {
   Gauge,
   HardDriveDownload,
   Keyboard,
+  Lock,
   Monitor,
   Paintbrush,
   Puzzle,
@@ -87,6 +89,8 @@ export function getSettingsTabIcon(tab: SettingsTab) {
       return Sparkles;
     case "extensions":
       return Puzzle;
+    case "memory":
+      return Brain;
     case "environment":
       return Terminal;
     case "advanced":
@@ -135,6 +139,8 @@ export function getSettingsTabLabel(tab: SettingsTab) {
       return t("settings.tab_skills");
     case "extensions":
       return t("settings.tab_extensions");
+    case "memory":
+      return t("settings.tab_memory");
     case "environment":
       return t("settings.tab_environment");
     case "advanced":
@@ -186,6 +192,8 @@ export function getSettingsTabDescription(tab: SettingsTab) {
       return t("settings.tab_description_skills");
     case "extensions":
       return t("settings.tab_description_extensions");
+    case "memory":
+      return t("settings.tab_description_memory");
     case "environment":
       return t("settings.tab_description_environment");
     case "advanced":
@@ -214,7 +222,7 @@ export function getSettingsTabDescription(tab: SettingsTab) {
 }
 
 export function getWorkspaceSettingsTabs(): SettingsTab[] {
-  return ["preferences", "permissions", "extensions", "import", "advanced"];
+  return ["preferences", "permissions", "extensions", "memory", "import", "advanced"];
 }
 
 export function getGlobalSettingsTabs(
@@ -255,10 +263,11 @@ export function SettingsBetaBadge({ className }: { className?: string }) {
   );
 }
 
-function SettingsSidebarTabLabel({ tab }: { tab: SettingsTab }) {
+function SettingsSidebarTabLabel({ tab, memoryEnabled }: { tab: SettingsTab; memoryEnabled?: boolean }) {
   return (
     <>
       <span>{getSettingsTabLabel(tab)}</span>
+      {tab === "memory" && memoryEnabled === false ? <Lock className="ml-auto size-3.5 text-muted-foreground" aria-label={t("memory.feature_unavailable")} /> : null}
       {isSettingsTabBeta(tab) ? <SettingsBetaBadge className="ml-auto" /> : null}
     </>
   );
@@ -296,6 +305,7 @@ type SettingsPageProps = {
   activeTab: SettingsTab;
   onSelectTab: (tab: SettingsTab) => void;
   developerMode: boolean;
+  memoryEnabled?: boolean;
   showUpdateToolbar?: boolean;
   updateToolbarTone?: string;
   updateToolbarTitle?: string;
@@ -308,7 +318,7 @@ type SettingsPageProps = {
   children: React.ReactNode;
 };
 
-type SettingsSidebarProps = Pick<SettingsPageProps, "activeTab" | "onSelectTab" | "developerMode"> & {
+type SettingsSidebarProps = Pick<SettingsPageProps, "activeTab" | "onSelectTab" | "developerMode" | "memoryEnabled"> & {
   onClose: () => void;
   selectedWorkspaceId: string;
   selectedWorkspaceName: string;
@@ -322,6 +332,7 @@ function SettingsSidebarGroup(props: {
   tabs: SettingsTab[];
   activeTab: SettingsTab;
   onSelectTab: (tab: SettingsTab) => void;
+  memoryEnabled?: boolean;
 }) {
   if (props.tabs.length === 0) return null;
   return (
@@ -337,7 +348,8 @@ function SettingsSidebarGroup(props: {
                 active={isSettingsTabActive(props.activeTab, tab)}
                 icon={Icon}
                 label={getSettingsTabLabel(tab)}
-                labelContent={<SettingsSidebarTabLabel tab={tab} />}
+                labelContent={<SettingsSidebarTabLabel tab={tab} memoryEnabled={props.memoryEnabled} />}
+                description={tab === "memory" && props.memoryEnabled === false ? t("memory.feature_unavailable") : undefined}
                 onSelect={() => props.onSelectTab(tab)}
               />
             );
@@ -414,6 +426,7 @@ export function SettingsSidebar(props: SettingsSidebarProps) {
           tabs={groups.workspace}
           activeTab={props.activeTab}
           onSelectTab={props.onSelectTab}
+          memoryEnabled={props.memoryEnabled}
         />
         <SettingsSidebarGroup
           label={t("settings.group_global")}

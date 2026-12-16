@@ -788,7 +788,19 @@ class ManagedDesktopPolicy {
     return Boolean(flag && await flag.ready && flag.generation === this.generation);
   }
 
-  private async organizationFeatureEnabled(key: "privateValues" | "officeVisualReview" | "mediaUnderstanding"): Promise<boolean> {
+  private memoryFlag?: { generation: number; expires: number; enabled: Promise<boolean> };
+  async memoryEnabled(): Promise<boolean> {
+    if (!this.session) return false;
+    const generation = this.generation;
+    const now = performance.now();
+    if (this.memoryFlag?.generation !== generation || this.memoryFlag.expires <= now) {
+      this.memoryFlag = { generation, expires: now + 60_000, enabled: this.organizationFeatureEnabled("memory") };
+    }
+    const enabled = await this.memoryFlag.enabled;
+    return generation === this.generation && enabled;
+  }
+
+  private async organizationFeatureEnabled(key: "privateValues" | "officeVisualReview" | "mediaUnderstanding" | "memory"): Promise<boolean> {
     const session = this.session;
     const generation = this.generation;
     if (!session) return false;

@@ -66,6 +66,7 @@ import { RenameSessionModal } from "../modals/rename-session-modal";
 import { AppSidebar } from "../sidebar/app-sidebar";
 import { WorkbenchPaneHeader } from "./workbench-pane-header";
 import { SessionHeaderOrigin } from "./session-header-origin";
+import { MemoryIndicator } from "./memory-indicator";
 import { ComputerHeaderProvider, SessionHeaderComputerSlot } from "../surface/composer/session-computer-header";
 import { MainSidebarControls } from "../sidebar/sidebar-chrome";
 import { MobileChatActions, MobileChatNavigation } from "./mobile-chat-navigation";
@@ -1980,6 +1981,7 @@ export function SessionPage(props: SessionPageProps) {
                 </DropdownMenuContent>
               </DropdownMenu>
               {!isElectronRuntime() && props.openworkServerClient ? <CloudComputerControl client={props.openworkServerClient} /> : null}
+              <MemoryIndicator client={props.openworkServerClient} workspaceId={props.runtimeWorkspaceId ?? ""} />
               {computerUse && props.selectedSessionId ? <ComputerControl key={props.selectedSessionId} sessionId={props.selectedSessionId} /> : null}
               {startSideChatButton}
               {flatPanes && sidePanelOpen ? null : (

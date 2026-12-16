@@ -830,7 +830,7 @@ async function forEachWithConcurrency<T>(items: T[], concurrency: number, run: (
   await Promise.all(Array.from({ length: Math.min(Math.max(1, concurrency), Math.max(1, items.length)) }, () => worker()));
 }
 
-async function searchOpenWorkSessions(rawArgs: unknown): Promise<object> {
+export async function searchOpenWorkSessions(rawArgs: unknown): Promise<object> {
   const parsed = sessionSearchArgsSchema.safeParse(rawArgs);
   if (!parsed.success) return sessionArgumentError(parsed.error, rawArgs);
   const args = parsed.data;

@@ -2,7 +2,7 @@
 import type * as React from "react";
 import { useRef } from "react";
 import { DesktopUpdateButton } from "../state/desktop-updater-provider";
-import { ChevronDown, X } from "lucide-react";
+import { ChevronDown, Lock, X } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
 import {
@@ -76,6 +76,7 @@ export function SettingsShell(props: SettingsShellProps) {
             <SettingsSectionMenu
               activeTab={props.activeTab}
               developerMode={props.developerMode}
+              memoryEnabled={props.memoryEnabled}
               onSelectTab={props.onSelectTab}
             />
             <WorkspaceMenu
@@ -120,6 +121,7 @@ export function SettingsShell(props: SettingsShellProps) {
           activeTab={props.activeTab}
           onSelectTab={props.onSelectTab}
           developerMode={props.developerMode}
+          memoryEnabled={props.memoryEnabled}
           onClose={props.onClose}
           selectedWorkspaceId={props.selectedWorkspaceId}
           selectedWorkspaceName={props.selectedWorkspaceName}
@@ -179,7 +181,7 @@ export function SettingsShell(props: SettingsShellProps) {
   );
 }
 
-function SettingsSectionMenu(props: Pick<SettingsPageFrameProps, "activeTab" | "developerMode" | "onSelectTab">) {
+function SettingsSectionMenu(props: Pick<SettingsPageFrameProps, "activeTab" | "developerMode" | "memoryEnabled" | "onSelectTab">) {
   const groups = useSettingsNavGroups(props.developerMode);
   const sections: Array<{ label: string | null; tabs: SettingsTab[] }> = [
     { label: null, tabs: groups.hub },
@@ -216,6 +218,7 @@ function SettingsSectionMenu(props: Pick<SettingsPageFrameProps, "activeTab" | "
                 >
                   <Icon />
                   <span>{getSettingsTabLabel(tab)}</span>
+                  {tab === "memory" && props.memoryEnabled === false ? <Lock className="ml-auto size-3.5 text-muted-foreground" aria-label={t("memory.feature_unavailable")} /> : null}
                   {isSettingsTabBeta(tab) ? <SettingsBetaBadge className="ml-auto" /> : null}
                 </DropdownMenuItem>
               );

@@ -108,12 +108,13 @@ import { GeneralSettingsView } from "@/react-app/domains/settings/pages/general-
 import { AuthorizedFoldersPanel } from "@/react-app/domains/settings/panels/authorized-folders-panel";
 import { SandboxPanel } from "@/react-app/domains/settings/panels/sandbox-panel";
 import { EffectivePermissionsPanel } from "@/react-app/domains/settings/panels/effective-permissions-panel";
-import { SettingsStack } from "@/react-app/domains/settings/settings-section";
+import { SettingsNotice, SettingsStack } from "@/react-app/domains/settings/settings-section";
 import { SETTINGS_DISCOVERY_TIMEOUT_MS, settingsWorkspaceState, type WorkspaceRegistryState } from "@/react-app/domains/settings/state/workspace-discovery";
 import { SETTINGS_FIND_LABEL } from "@/react-app/domains/settings/find/settings-find";
 import { useSettingsFindStore } from "@/react-app/domains/settings/find/settings-find-store";
 import { AdvancedView } from "@/react-app/domains/settings/pages/advanced-view";
 import { ClaudeImportView } from "@/react-app/domains/settings/pages/claude-import-view";
+import { MemoryView } from "@/react-app/domains/settings/pages/memory-view";
 import { AppearanceView } from "@/react-app/domains/settings/pages/appearance-view";
 import { KeyboardShortcutsView } from "@/react-app/domains/settings/pages/keyboard-shortcuts-view";
 import { ComputerUseView } from "@/react-app/domains/settings/pages/computer-use-view";
@@ -328,6 +329,7 @@ export function parseSettingsPath(pathname: string): {
     case "shortcuts":
     case "computer":
     case "devices":
+    case "memory":
     case "environment":
     case "updates":
     case "debug":
@@ -503,6 +505,7 @@ function SettingsRouteContent(props: SettingsSurfaceProps = {}) {
   const local = useLocal();
   const platform = usePlatform();
   const pushToTalkEnabled = useDesktopFeature("dictationPushToTalk");
+  const memoryEnabled = useDesktopFeature("memory");
   const checkDesktopRestriction = useCheckDesktopRestriction();
   const restrictionNotice = useRestrictionNotice();
   const desktopConfig = useDesktopConfig();
@@ -2688,6 +2691,20 @@ function SettingsRouteContent(props: SettingsSurfaceProps = {}) {
             serverSync={providerAuthSnapshot.cloudProviderServerSync}
           />
         );
+      case "memory":
+        return (
+          <SettingsStack>
+            {memoryEnabled ? (
+              <MemoryView
+                key={runtimeWorkspaceId ?? selectedWorkspaceId}
+                client={selectedWorkspaceEndpoint?.client ?? openworkClient}
+                workspaceId={runtimeWorkspaceId ?? selectedWorkspaceId}
+              />
+            ) : (
+              <SettingsNotice>{t("memory.feature_unavailable")}</SettingsNotice>
+            )}
+          </SettingsStack>
+        );
       case "import":
         return (
           <SettingsStack>
@@ -2857,8 +2874,12 @@ function SettingsRouteContent(props: SettingsSurfaceProps = {}) {
       ) : (
         <SettingsShell
           activeTab={route.tab}
-          onSelectTab={(tab) => navigateSettingsPath(tab)}
+          onSelectTab={(tab) => {
+            if (tab === "memory") markFeatureUsed("memory");
+            navigateSettingsPath(tab);
+          }}
           developerMode={developerMode}
+          memoryEnabled={memoryEnabled}
           selectedWorkspaceId={selectedWorkspaceId}
           selectedWorkspaceName={selectedWorkspaceName}
           selectedWorkspaceColor={selectedWorkspaceColor}

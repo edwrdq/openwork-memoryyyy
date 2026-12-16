@@ -39,6 +39,7 @@ export declare function desktopBootstrapPath(opts?: PathOptions): string;
 export declare function legacyDesktopBootstrapPath(opts?: PathOptions): string;
 export declare function expandHomePath(value: string, opts?: PathOptions): string;
 export declare function openworkServerDataDir(opts?: PathOptions): string;
+export declare function openworkMemoryDir(opts?: PathOptions): string;
 export declare function opencodeDataDirs(opts?: PathOptions): string[];
 export declare function opencodeDbCandidates(opts?: OpencodeDbPathOptions): string[];
 export declare function opencodeCacheDirs(opts?: PathOptions): string[];

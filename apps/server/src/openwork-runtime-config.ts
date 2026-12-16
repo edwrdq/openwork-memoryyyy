@@ -20,6 +20,7 @@ import {
   openworkComputerUsePluginPath,
   openworkPdfAttachmentsPluginPath,
   openworkPrivateValuesPluginPath,
+  openworkMemoryPluginPath,
 } from "./openwork-extensions-plugin-path.js";
 import type { ServerConfig } from "./types.js";
 import { runtimeStorageDir } from "./runtime-db.js";
@@ -98,6 +99,7 @@ export function buildOpenworkRuntimeConfigObjectFromSnapshot(
       openworkGatewayQuotaPluginPath(),
       ...runtimePluginList(runtimeConfig).filter((plugin) => !isManagedPolicyPlugin(plugin) && !isLegacyBrowserPlugin(plugin)),
       openworkPrivateValuesPluginPath(),
+      openworkMemoryPluginPath(),
     ],
     ...(disabledProviders.length || blockedLocal.length ? { disabled_providers: [...new Set([...disabledProviders, ...blockedLocal])] } : {}),
     mcp: Object.fromEntries(Object.entries(runtimeMcpMap(runtimeConfig))

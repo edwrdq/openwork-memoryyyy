@@ -185,6 +185,7 @@ export const SETTINGS_TAB_VALUES = [
   "cloud-providers",
   "skills",
   "extensions",
+  "memory",
   "environment",
   "advanced",
   "import",

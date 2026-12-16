@@ -135,6 +135,7 @@ import { analyzeAttachment } from "./media-analysis.js";
 import { registerOperationRoutes } from "./routes/operations.js";
 import { addRoute, matchRoute, type AuthMode, type RequestContext, type Route } from "./routes/registry.js";
 import { registerSessionGroupRoutes } from "./routes/session-groups.js";
+import { registerMemoryRoutes } from "./routes/memory.js";
 import { registerWorkspaceDefaultModelRoutes } from "./routes/workspace-default-model.js";
 import { createNativeClaudeImportEngine, registerClaudeImportRoutes } from "./routes/claude-import.js";
 import { registerOpencodeConnectionsImportRoutes } from "./routes/opencode-connections-import.js";
@@ -2929,6 +2930,17 @@ function createRoutes(
   registerComputerSharingRoutes(routes, config);
   registerSessionComputerRoutes(routes, config, undefined, { engineV2Preview, resolveWorkspaceWithoutBootstrap, ensureWritable, requireClientScope });
 
+  registerMemoryRoutes({
+    routes,
+    config,
+    jsonResponse,
+    readJsonBody,
+    ensureWritable,
+    requireClientScope,
+    resolveWorkspaceWithoutBootstrap,
+    env,
+  });
+
   registerClaudeImportRoutes({
     routes,
     config,
@@ -3628,6 +3640,11 @@ function createRoutes(
     jsonResponse({ enabled: true }));
   addRoute(routes, "GET", "/managed-policy/personal-agents", "client", async () => {
     const response = jsonResponse({ enabled: await managedDesktopPolicy(config).personalAgentsEnabled() });
+    response.headers.set("Cache-Control", "no-store");
+    return response;
+  });
+  addRoute(routes, "GET", "/managed-policy/memory", "client", async () => {
+    const response = jsonResponse({ enabled: await managedDesktopPolicy(config).memoryEnabled() });
     response.headers.set("Cache-Control", "no-store");
     return response;
   });

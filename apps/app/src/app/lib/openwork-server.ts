@@ -33,6 +33,37 @@ import { desktopFreeAccessStatusSchema } from "./inference-access";
 import { claudeImportItemsSchema, claudeImportResultsSchema } from "./claude-import";
 import { opencodeConnectionImportResultsSchema, opencodeConnectionsPreviewSchema } from "./opencode-connections-import";
 
+const memoryTypeSchema = z.enum(["user", "feedback", "project", "reference"]);
+type MemoryTopicWriteInput = { title?: string; type?: z.infer<typeof memoryTypeSchema>; summary?: string; body?: string; note?: string };
+const memoryTopicSchema = z.object({
+  slug: z.string(), title: z.string(), type: memoryTypeSchema, summary: z.string(), sensitive: z.boolean(),
+  createdAt: z.string(), updatedAt: z.string(), path: z.string(),
+});
+const memoryListSchema = z.object({
+  topics: z.array(memoryTopicSchema),
+  settings: z.object({ includeSensitive: z.boolean() }),
+  index: z.object({ content: z.string(), lineCount: z.number(), byteLength: z.number(), maxLines: z.number(), maxBytes: z.number(), truncated: z.boolean(), overCap: z.boolean(), overLines: z.boolean(), overBytes: z.boolean() }),
+});
+const memoryTopicFileSchema = z.object({ topic: memoryTopicSchema, body: z.string() });
+const memoryWriteResultSchema = z.object({
+  ok: z.literal(true), topic: memoryTopicSchema, body: z.string(), created: z.boolean(), changed: z.boolean(), consolidated: z.boolean(),
+  indexOverCap: z.boolean(), indexOverLines: z.boolean(), indexOverBytes: z.boolean(), hint: z.string().nullable(),
+});
+const memoryDeleteResultSchema = z.object({ ok: z.literal(true), deleted: z.boolean(), indexOverCap: z.boolean(), indexOverLines: z.boolean(), indexOverBytes: z.boolean() });
+const memorySearchResponseSchema = z.object({ ok: z.literal(true), query: z.string(), results: z.array(z.object({
+  source: z.enum(["topic", "transcript"]), path: z.string(), title: z.string().optional(), snippet: z.string(), score: z.number().optional(),
+  topic: z.string().optional(), type: memoryTypeSchema.optional(), sessionId: z.string().optional(), workspaceId: z.string().optional(),
+})) });
+const memorySettingsResponseSchema = z.object({ settings: z.object({ includeSensitive: z.boolean() }) });
+const memoryEventsSchema = z.object({
+  items: z.array(z.object({ seq: z.number(), at: z.string(), kind: z.enum(["read", "written", "deleted", "settings"]), topic: z.string().nullable() })),
+  cursor: z.number(), lastWriteSeq: z.number(),
+});
+const memoryStatusSchema = z.object({
+  lastReadAt: z.string().nullable(), lastWriteAt: z.string().nullable(), lastAction: z.string().nullable(), lastTopic: z.string().nullable(),
+  topicCount: z.number(), indexOverCap: z.boolean(), indexLineCount: z.number(), indexByteLength: z.number(), sensitiveIncluded: z.boolean(),
+});
+
 const desktopFreePreferencesSchema = z.object({ enabled: z.boolean(), available: z.boolean(), canEnable: z.boolean(), refresh: z.enum(["reloaded", "deferred"]).optional() });
 export type DesktopFreePreferences = z.infer<typeof desktopFreePreferencesSchema>;
 const desktopFreeAnalyticsSchema = z.object({ enabled: z.boolean() });
@@ -2426,6 +2457,60 @@ export function createOpenworkServerClient(options: { baseUrl: string; token?: s
       }
       return parsed;
     },
+    listMemory: async (workspaceId: string) =>
+      memoryListSchema.parse(
+        await requestJson<unknown>(baseUrl, `/workspace/${encodeURIComponent(workspaceId)}/memory`, { token, hostToken, timeoutMs: timeouts.config }),
+      ),
+    getMemoryStatus: async (workspaceId: string) =>
+      memoryStatusSchema.parse(
+        await requestJson<unknown>(baseUrl, `/workspace/${encodeURIComponent(workspaceId)}/memory/status`, { token, hostToken, timeoutMs: timeouts.status }),
+      ),
+    listMemoryEvents: async (workspaceId: string, since?: number) => {
+      const query = typeof since === "number" ? `?since=${since}` : "";
+      return memoryEventsSchema.parse(
+        await requestJson<unknown>(baseUrl, `/workspace/${encodeURIComponent(workspaceId)}/memory/events${query}`, { token, hostToken, timeoutMs: timeouts.status }),
+      );
+    },
+    readMemoryTopic: async (workspaceId: string, topic: string) =>
+      memoryTopicFileSchema.parse(
+        await requestJson<unknown>(baseUrl, `/workspace/${encodeURIComponent(workspaceId)}/memory/${encodeURIComponent(topic)}`, { token, hostToken, timeoutMs: timeouts.config }),
+      ),
+    writeMemoryTopic: async (workspaceId: string, topic: string, input: MemoryTopicWriteInput) =>
+      memoryWriteResultSchema.parse(
+        await requestJson<unknown>(baseUrl, `/workspace/${encodeURIComponent(workspaceId)}/memory/${encodeURIComponent(topic)}`, {
+          token,
+          hostToken,
+          method: "POST",
+          body: input,
+          timeoutMs: timeouts.config,
+        }),
+      ),
+    deleteMemoryTopic: async (workspaceId: string, topic: string) =>
+      memoryDeleteResultSchema.parse(
+        await requestJson<unknown>(baseUrl, `/workspace/${encodeURIComponent(workspaceId)}/memory/${encodeURIComponent(topic)}`, {
+          token,
+          hostToken,
+          method: "DELETE",
+          timeoutMs: timeouts.config,
+        }),
+      ),
+    searchMemory: async (workspaceId: string, query: string, limit?: number) => {
+      const params = new URLSearchParams({ q: query });
+      if (typeof limit === "number") params.set("limit", String(limit));
+      return memorySearchResponseSchema.parse(
+        await requestJson<unknown>(baseUrl, `/workspace/${encodeURIComponent(workspaceId)}/memory/search?${params.toString()}`, { token, hostToken, timeoutMs: timeouts.config }),
+      );
+    },
+    updateMemorySettings: async (workspaceId: string, includeSensitive: boolean) =>
+      memorySettingsResponseSchema.parse(
+        await requestJson<unknown>(baseUrl, `/workspace/${encodeURIComponent(workspaceId)}/memory/settings`, {
+          token,
+          hostToken,
+          method: "PUT",
+          body: { includeSensitive },
+          timeoutMs: timeouts.config,
+        }),
+      ),
     uploadInbox: async (workspaceId: string, file: File, options?: { path?: string }) => {
       const id = workspaceId.trim();
       if (!id) throw new Error("workspaceId is required");

@@ -292,6 +292,11 @@ export function openworkServerDataDir(opts) {
   return paths.join(optionHomeDir(opts), ".openwork", "openwork-server");
 }
 
+export function openworkMemoryDir(opts) {
+  const paths = pathApi(optionPlatform(opts));
+  return paths.join(optionHomeDir(opts), ".openwork", "memory");
+}
+
 export function opencodeDataDirs(opts) {
   const env = optionEnv(opts);
   const platform = optionPlatform(opts);
