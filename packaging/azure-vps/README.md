@@ -15,13 +15,21 @@ phone / laptop ──Tailscale (HTTPS, private)──► VM
 Sized for light work such as checking email, summarizing, and quick lookups.
 It isn't meant for builds or other heavy compute.
 
+> **Not yet run on a real Azure VM.** The server package, its service
+> settings, the memory routes and the task runner were tested on a stand-in
+> Linux machine. `install.sh` and the unit files passed shell and systemd
+> validation, but neither the installer nor the timers have run on an actual
+> Azure VM. Treat your first install as the real test. Check
+> `sudo openwork-vps status` and one `sudo openwork-vps task run`, and report
+> anything that breaks.
+
 ## What it costs
 
 | Item | Cost |
 | --- | --- |
 | VM: `Standard_B2ats_v2` (2 vCPU, 1 GiB) or `Standard_B1s` | Free: 750 hours a month for 12 months on Azure for Students free services |
 | OS disk: 64 GiB Premium SSD (P6) | Free: two P6 disks are included |
-| Public IPv4, outbound traffic | Free-tier hours and allowance; check **Cost Management** after day one |
+| Public IP | **None.** Don't create or attach one; see step 2. |
 | Tailscale | Free personal plan |
 | Model usage | Paid to your model provider; pick a small model for routine tasks |
 
@@ -52,50 +60,90 @@ tarball to the `vps-server` release. The VM downloads that tarball and never
 compiles anything. Later pushes to `dev` that touch the app or server rebuild
 it automatically.
 
-## 2. Create the VM
+## 2. Create the VM, with no public IP
+
+> **Do not associate a public IP with this VM.** Free services cover the VM
+> and its disk, not a public IP. A Standard public IP is billed by the hour,
+> even while the VM is stopped, until you delete the IP resource. You don't
+> need one: you reach the VM over Tailscale, and you install it below with
+> Azure's Run Command, not SSH.
 
 In the Azure portal: **Virtual machines › Create**.
 
-- Image: **Ubuntu Server 24.04 LTS** (x64)
-- Size: **Standard_B2ats_v2**, or **Standard_B1s** if your region lacks it
-- Authentication: SSH public key, username `azureuser`
-- Inbound ports: **SSH (22)** only. You can close it after step 3.
-- Disks: OS disk **Premium SSD**, size **64 GiB**
-- Leave auto-shutdown **off**: the VM must stay up for schedules.
+- **Basics**
+  - Image: **Ubuntu Server 24.04 LTS** (x64)
+  - Size: **Standard_B2ats_v2**, or **Standard_B1s** if your region lacks it
+  - Authentication: SSH public key, username `azureuser`. It's kept for
+    emergencies; you won't use it for setup.
+  - Public inbound ports: **None**
+- **Disks**: OS disk **Premium SSD**, size **64 GiB**
+- **Networking**
+  - **Public IP: None.** The portal fills in a new IP by default; change it.
+  - Let it create a new virtual network. If the subnet offers **Private
+    subnet**, leave it **unchecked**, so the VM keeps outbound internet
+    access for installing packages and for Tailscale.
+- **Management**: leave auto-shutdown **off**; schedules need the VM up.
 
 Or with the Azure CLI:
 
 ```bash
 az group create -n openwork -l eastus
+az network vnet create -g openwork -n openwork-vnet --subnet-name default
+# Keep outbound access on this subnet; flag name per `az network vnet subnet update --help`
+az network vnet subnet update -g openwork --vnet-name openwork-vnet -n default \
+  --default-outbound-access true
 az vm create -g openwork -n openwork \
   --image Canonical:ubuntu-24_04-lts:server:latest \
   --size Standard_B2ats_v2 \
   --admin-username azureuser --generate-ssh-keys \
   --storage-sku Premium_LRS --os-disk-size-gb 64 \
-  --public-ip-sku Standard
+  --vnet-name openwork-vnet --subnet default \
+  --public-ip-address "" --nsg-rule NONE
 ```
+
+After it's created, open the VM's **Networking** page and confirm it shows
+no public IP. Under the resource group, delete any **Public IP address**
+resource. A detached IP still bills.
+
+Check that the VM can reach the internet before you install:
+
+```bash
+az vm run-command invoke -g openwork -n openwork --command-id RunShellScript \
+  --scripts "curl -fsS -o /dev/null -w '%{http_code}\n' https://github.com"
+```
+
+`200` means you're ready. A timeout means the subnet is private, with no
+outbound access. Turn off **Private subnet** on the subnet (or rerun the
+`subnet update` above) and check again. Adding a public IP or a NAT gateway
+would also fix it, but both cost money.
 
 ## 3. Install OpenWork on the VM
 
+With no public IP and no SSH, the installer runs through Azure's Run Command.
+Run Command can't show Tailscale's interactive sign-in link, so give the
+installer a key instead. In the Tailscale admin console, open **Settings ›
+Keys › Generate auth key**, making it single-use, and copy it.
+
 ```bash
-ssh azureuser@<vm-public-ip>
-curl -fsSL https://raw.githubusercontent.com/edwrdq/openwork-memoryyyy/dev/packaging/azure-vps/install.sh \
-  | sudo OPENWORK_TZ=America/New_York bash
+az vm run-command invoke -g openwork -n openwork --command-id RunShellScript \
+  --scripts "curl -fsSL https://raw.githubusercontent.com/edwrdq/openwork-memoryyyy/dev/packaging/azure-vps/install.sh | OPENWORK_TZ=America/New_York TS_AUTHKEY=tskey-auth-REPLACE bash"
 ```
 
-Use your own time zone; schedules follow it. The script:
+Use your own time zone; schedules follow it. In the portal, the same command
+runs from **VM › Run command › RunShellScript**. The script:
 
 - adds 2 GiB of swap, Node.js 24 and an `openwork` user
 - installs the fork's `openwork-server` from the `vps-server` release
-- installs Tailscale and prints a sign-in link. Use the same account as your phone.
+- signs the VM in to Tailscale as `openwork`, with Tailscale SSH on
 - runs `tailscale serve`, so the UI is at `https://openwork.<tailnet>.ts.net`
 - starts `openwork.service`, which restarts on failure and on boot
 
 Re-running the script is safe. It keeps your token, memory, workspace and
 tasks.
 
-Once `tailscale ssh azureuser@openwork` works, delete the SSH rule from the
-VM's network security group. The VM then has no open inbound ports.
+From then on, open a shell from any of your Tailscale devices with
+`tailscale ssh azureuser@openwork`. That's where you run the
+`sudo openwork-vps ...` commands below.
 
 ## 4. Open it on your phone
 
@@ -104,12 +152,53 @@ VM's network security group. The VM then has no open inbound ports.
 3. Paste the token from `sudo openwork-vps token`. The browser remembers it.
 4. Use **Add to Home Screen** so it opens like an app.
 
-## 5. Pick a model
+## 5. Add a model key (required)
 
-In the web UI, open **Settings › Settings**, connect your model provider, and
-choose the default model. Scheduled tasks use the workspace's default model. To pin
-one model for tasks instead, set `OPENWORK_TASK_MODEL=provider/model` in
-`/etc/openwork/openwork.env`, then run `sudo openwork-vps restart`.
+The server ships with no model credentials. Until you add some, every chat
+and every scheduled run stops with **Model unavailable**.
+
+**Option A, in the UI (recommended):**
+
+1. On your phone, open the Tailscale URL from step 4.
+2. Go to **Settings › Settings › Connect provider**.
+3. Choose your provider and paste its API key. Keys are stored on the VM.
+4. On the same page, choose the **default model**. Scheduled tasks use it.
+   A small, cheap model is plenty for checking email.
+
+**Option B, an OpenAI-compatible endpoint** (OpenRouter, a local gateway or
+similar). Over Tailscale SSH, create
+`/home/openwork/workspace/opencode.jsonc`, owned by `openwork`:
+
+```jsonc
+{
+  "$schema": "https://opencode.ai/config.json",
+  "provider": {
+    "myendpoint": {
+      "npm": "@ai-sdk/openai-compatible",
+      "name": "My endpoint",
+      "options": {
+        "baseURL": "https://example.com/v1",
+        "apiKey": "{env:MYENDPOINT_API_KEY}"
+      },
+      "models": { "some-model-id": { "name": "Some model" } }
+    }
+  }
+}
+```
+
+Then add `MYENDPOINT_API_KEY=...` to `/etc/openwork/openwork.env` and run
+`sudo openwork-vps restart`. Choose `myendpoint/some-model-id` as the default
+model in **Settings › Settings**, or add
+`OPENWORK_TASK_MODEL=myendpoint/some-model-id` to the env file. Keeping
+the key in the env file (mode 0640, root:openwork) keeps it out of the
+workspace, where the agent can read files.
+
+Either way, confirm before you schedule anything: send a chat from your phone
+and run `sudo openwork-vps task run <name>` once (step 7). The chat named
+`Scheduled: …` should get a real reply.
+
+Scheduled tasks use the workspace's default model. `OPENWORK_TASK_MODEL` is
+used only when no default model is set.
 
 ## 6. Connect email
 
