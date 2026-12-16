@@ -1,0 +1,171 @@
+#!/usr/bin/env bash
+# Day-to-day commands for the OpenWork VPS. Run with sudo.
+set -euo pipefail
+
+ENV_FILE=/etc/openwork/openwork.env
+TASKS_DIR=/etc/openwork/tasks
+UNIT_DIR=/etc/systemd/system
+FORK_REPO="${OPENWORK_FORK_REPO:-edwrdq/openwork-memoryyyy}"
+PREFIX=/opt/openwork-server
+
+die() { echo "openwork-vps: $*" >&2; exit 1; }
+need_root() { [ "$(id -u)" -eq 0 ] || die "run with sudo"; }
+valid_name() { [[ "$1" =~ ^[a-z0-9][a-z0-9-]{0,47}$ ]] || die "task names use lowercase letters, digits and dashes (e.g. check-email)"; }
+env_value() { sed -n "s/^$1=//p" "$ENV_FILE" | tail -n 1; }
+
+usage() {
+  cat <<'EOF'
+usage: sudo openwork-vps <command>
+
+  status                         server, Tailscale and scheduled task status
+  url                            the address to open on your phone
+  token                          the sign-in token the web UI asks for once
+  logs [task-name]               follow server logs (or one task's runs)
+  restart                        restart the server
+  update                         install the latest vps-server build of the fork
+  timezone <Area/City>           set the clock schedules use (e.g. America/New_York)
+
+  task add <name> "<when>"       schedule a task; the prompt is read from stdin
+                                 <when> is a systemd calendar spec, e.g.
+                                 "*-*-* 08:00"             every day at 8:00
+                                 "Mon..Fri 07:30"          weekdays at 7:30
+                                 "*-*-* 09..18/3:00"       every 3 hours 9:00-18:00
+  task list                      tasks, schedules and next run
+  task show <name>               print a task's prompt and schedule
+  task edit <name>               edit a task's prompt in $EDITOR
+  task run <name>                run a task now
+  task remove <name>             delete a task and its schedule
+EOF
+}
+
+tailnet_name() {
+  command -v tailscale >/dev/null || return 0
+  tailscale status --json 2>/dev/null | jq -r '.Self.DNSName // empty' | sed 's/\.$//'
+}
+
+cmd_url() {
+  local name; name="$(tailnet_name)"
+  [ -n "$name" ] || die "Tailscale is not signed in; run: sudo tailscale up --ssh"
+  echo "https://$name"
+}
+
+cmd_status() {
+  systemctl --no-pager --lines=0 status openwork.service || true
+  echo
+  curl -fsS --max-time 5 http://127.0.0.1:8787/health | jq -c '{ok, version, opencodeInstalledVersion}' 2>/dev/null \
+    || echo "server is not answering on 127.0.0.1:8787"
+  echo
+  tailscale serve status 2>/dev/null || echo "tailscale serve is not configured"
+  echo
+  cmd_task_list
+}
+
+cmd_update() {
+  need_root
+  local tmp; tmp="$(mktemp -d)"
+  trap 'rm -rf "$tmp"' RETURN
+  local base="https://github.com/$FORK_REPO/releases/download/vps-server"
+  curl -fsSL "$base/openwork-server.tgz" -o "$tmp/openwork-server.tgz"
+  curl -fsSL "$base/openwork-server.tgz.sha256" -o "$tmp/openwork-server.tgz.sha256"
+  (cd "$tmp" && sha256sum --check --quiet openwork-server.tgz.sha256) || die "checksum mismatch; not installing"
+  npm install -g --prefix "$PREFIX" --omit=dev --no-fund --no-audit "$tmp/openwork-server.tgz"
+  ln -sf "$PREFIX/bin/openwork-server" /usr/local/bin/openwork-server
+  echo "installed openwork-server $(openwork-server --version)"
+  if systemctl is-enabled --quiet openwork.service 2>/dev/null; then systemctl restart openwork.service; fi
+}
+
+write_timer() {
+  local name="$1" when="$2"
+  cat >"$UNIT_DIR/openwork-task-$name.timer" <<EOF
+[Unit]
+Description=Schedule for OpenWork task $name
+
+[Timer]
+OnCalendar=$when
+Persistent=true
+Unit=openwork-task@$name.service
+
+[Install]
+WantedBy=timers.target
+EOF
+  systemctl daemon-reload
+  systemctl enable --now "openwork-task-$name.timer" >/dev/null
+}
+
+cmd_task_add() {
+  need_root
+  local name="${1:-}" when="${2:-}"
+  [ -n "$name" ] && [ -n "$when" ] || die 'usage: task add <name> "<when>" < prompt.txt'
+  valid_name "$name"
+  systemd-analyze calendar "$when" >/dev/null 2>&1 || die "\"$when\" is not a valid schedule; see: systemd-analyze calendar --help"
+  [ -t 0 ] && echo "Type the task's instructions, then press Ctrl-D:" >&2
+  local prompt; prompt="$(cat)"
+  [ -n "${prompt//[[:space:]]/}" ] || die "the prompt is empty"
+  install -d -m 0750 -o root -g openwork "$TASKS_DIR"
+  printf '%s\n' "$prompt" >"$TASKS_DIR/$name.prompt"
+  chown root:openwork "$TASKS_DIR/$name.prompt"
+  chmod 0640 "$TASKS_DIR/$name.prompt"
+  write_timer "$name" "$when"
+  echo "scheduled $name: next run $(systemctl show "openwork-task-$name.timer" -p NextElapseUSecRealtime --value)"
+}
+
+cmd_task_list() {
+  systemctl list-timers 'openwork-task-*' --all --no-pager 2>/dev/null || true
+}
+
+cmd_task_show() {
+  local name="${1:-}"; valid_name "$name"
+  [ -f "$TASKS_DIR/$name.prompt" ] || die "no task named $name"
+  echo "schedule: $(sed -n 's/^OnCalendar=//p' "$UNIT_DIR/openwork-task-$name.timer")"
+  echo "---"
+  cat "$TASKS_DIR/$name.prompt"
+}
+
+cmd_task_edit() {
+  need_root
+  local name="${1:-}"; valid_name "$name"
+  [ -f "$TASKS_DIR/$name.prompt" ] || die "no task named $name"
+  "${EDITOR:-nano}" "$TASKS_DIR/$name.prompt"
+}
+
+cmd_task_run() {
+  need_root
+  local name="${1:-}"; valid_name "$name"
+  [ -f "$TASKS_DIR/$name.prompt" ] || die "no task named $name"
+  systemctl start "openwork-task@$name.service"
+  journalctl -u "openwork-task@$name.service" -n 3 --no-pager -o cat
+}
+
+cmd_task_remove() {
+  need_root
+  local name="${1:-}"; valid_name "$name"
+  systemctl disable --now "openwork-task-$name.timer" >/dev/null 2>&1 || true
+  rm -f "$UNIT_DIR/openwork-task-$name.timer" "$TASKS_DIR/$name.prompt"
+  systemctl daemon-reload
+  echo "removed $name"
+}
+
+case "${1:-}" in
+  status) cmd_status ;;
+  url) cmd_url ;;
+  token) need_root; env_value OPENWORK_TOKEN ;;
+  logs)
+    if [ -n "${2:-}" ]; then valid_name "$2"; journalctl -u "openwork-task@$2.service" -f
+    else journalctl -u openwork.service -f; fi ;;
+  restart) need_root; systemctl restart openwork.service ;;
+  update) cmd_update ;;
+  timezone) need_root; [ -n "${2:-}" ] || die "usage: timezone <Area/City>"; timedatectl set-timezone "$2"; timedatectl | sed -n 's/^ *Time zone: //p' ;;
+  task)
+    sub="${2:-}"; shift 2 || true
+    case "$sub" in
+      add) cmd_task_add "$@" ;;
+      list) cmd_task_list ;;
+      show) cmd_task_show "$@" ;;
+      edit) cmd_task_edit "$@" ;;
+      run) cmd_task_run "$@" ;;
+      remove) cmd_task_remove "$@" ;;
+      *) usage; exit 2 ;;
+    esac ;;
+  -h|--help|help|"") usage ;;
+  *) usage; exit 2 ;;
+esac

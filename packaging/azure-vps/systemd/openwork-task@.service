@@ -1,0 +1,13 @@
+[Unit]
+Description=OpenWork scheduled task %i
+After=openwork.service
+Wants=openwork.service
+
+[Service]
+Type=oneshot
+User=openwork
+Group=openwork
+Environment=HOME=/home/openwork
+EnvironmentFile=/etc/openwork/openwork.env
+ExecStart=/usr/local/bin/node /usr/local/lib/openwork-vps/run-task.mjs %i
+NoNewPrivileges=true

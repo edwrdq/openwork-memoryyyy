@@ -1,0 +1,22 @@
+[Unit]
+Description=OpenWork server (web UI, API, memory and agent engine)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=openwork
+Group=openwork
+WorkingDirectory=/home/openwork/workspace
+Environment=HOME=/home/openwork
+EnvironmentFile=/etc/openwork/openwork.env
+ExecStart=/usr/local/bin/openwork-server web --host 127.0.0.1 --port 8787 --workspace /home/openwork/workspace --no-bootstrap-token
+Restart=always
+RestartSec=5
+KillMode=mixed
+TimeoutStopSec=30
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target
