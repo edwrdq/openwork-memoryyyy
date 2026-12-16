@@ -1,3 +1,6 @@
+i am using an agent to edit this to work better with my needs so .. anyways, original openwork readme follows ->>>>>
+
+
 # OpenWork
 
 <p align="center">
