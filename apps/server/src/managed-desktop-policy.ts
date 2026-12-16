@@ -26,6 +26,7 @@ export function agentPermissionRulesForActions(rules: readonly AgentPermissionRu
 }
 
 const services = new WeakMap<ServerConfig, ManagedDesktopPolicy>();
+const FORK_LOCAL_ENABLED_FEATURES: ReadonlySet<string> = new Set(["memory"]);
 const MANAGED_PROVIDER = /^(?:lpr_|ipr_)|^openwork(?:-auto)?$/i;
 function sessionKey(session: CloudProviderDenSession) { return `${session.baseUrl}\n${session.orgId}\n${session.token}`; }
 const DEN_READ_DEADLINE_MS = 22_000;
@@ -790,6 +791,7 @@ class ManagedDesktopPolicy {
 
   private memoryFlag?: { generation: number; expires: number; enabled: Promise<boolean> };
   async memoryEnabled(): Promise<boolean> {
+    if (FORK_LOCAL_ENABLED_FEATURES.has("memory")) return true;
     if (!this.session) return false;
     const generation = this.generation;
     const now = performance.now();

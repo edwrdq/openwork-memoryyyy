@@ -8,6 +8,8 @@ import { useAutomationsDenContext } from "@/react-app/domains/automations/use-au
 
 const FEATURE_STALE_MS = 30_000
 
+const FORK_LOCAL_ENABLED_FEATURES: ReadonlySet<string> = new Set(["memory"])
+
 export function useCloudChatAccess(scope: string | null) {
   const context = useAutomationsDenContext()
   const identity = useDenAuth().verifiedIdentity
@@ -34,5 +36,6 @@ export function useDesktopFeature(key: DesktopFeatureKey): boolean {
     retry: false,
     select: (features) => features[key] === true,
   })
+  if (FORK_LOCAL_ENABLED_FEATURES.has(key)) return true
   return context.ready ? organization.enabled : denAuth.status === "signed_out" && !deployment.isError && deployment.data === true
 }

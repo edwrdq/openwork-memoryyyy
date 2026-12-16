@@ -19,6 +19,10 @@ The agent keeps a small, human-readable memory on the local machine under `~/.op
 
 Turn `memory` on for an organization in `/admin` (or set the operator lock), open Settings > Memory to browse or add topics, then tell the agent "remember this: ..." or ask a question and check the topic appears. Restarting the app keeps the files.
 
+## Fork local enable
+
+This personal fork lists `memory` in `FORK_LOCAL_ENABLED_FEATURES` in `apps/app/src/react-app/domains/session/status/use-desktop-feature.ts` and `apps/server/src/managed-desktop-policy.ts`, so a local install runs the feature without a Den rollout. Remove both entries before proposing this upstream, then turn it on with the normal `/admin` rollout.
+
 ## Turning it off
 
 The kill switch returns the flag to off; plugin hooks immediately stop reading or writing memory, and the settings tab and chat pill disappear. Existing files in `~/.openwork/memory/` stay on disk and are readable by hand.
