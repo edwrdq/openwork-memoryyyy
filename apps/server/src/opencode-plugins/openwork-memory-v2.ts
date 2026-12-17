@@ -151,6 +151,7 @@ export async function createMemoryV2(context: MemoryV2Context): Promise<MemoryV2
     {
       fetchImpl: bridgeFetch,
       env: { OPENWORK_SERVER_URL: "http://memory-bridge", OPENWORK_SERVER_TOKEN: "memory-bridge" },
+      extractEngine: "v2",
       fetchSessionMessages: async (_workspaceId, sessionID) => {
         if (!context.session?.context) return undefined;
         try {

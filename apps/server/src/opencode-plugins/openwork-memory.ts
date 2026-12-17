@@ -56,6 +56,7 @@ export type MemoryPluginDependencies = {
   env?: NodeJS.ProcessEnv;
   now?: () => number;
   enabledTtlMs?: number;
+  extractEngine?: "v2";
   fetchSessionMessages?: (workspaceId: string, sessionID: string) => Promise<Array<{ id: string; role: string; text: string }> | null | undefined>;
 };
 
@@ -172,6 +173,7 @@ export const OpenWorkMemory = async (factoryInput?: unknown, _options?: unknown,
   const env = dependencies?.env ?? process.env;
   const now = dependencies?.now ?? Date.now;
   const enabledTtlMs = dependencies?.enabledTtlMs ?? 30_000;
+  const extractEngine = dependencies?.extractEngine;
   const factoryDirectory = contextDirectory(factoryInput);
   let disposed = false;
   let enabledCache: { value: boolean; expiresAt: number; pending?: Promise<boolean> } | null = null;
@@ -305,6 +307,7 @@ export const OpenWorkMemory = async (factoryInput?: unknown, _options?: unknown,
           force: true,
           ...(sessionID ? { sessionId: sessionID } : {}),
           ...(model ? { model } : {}),
+          ...(extractEngine ? { engine: extractEngine } : {}),
         },
       });
       const outcome = isRecord(payload) && isRecord(payload.outcome) ? payload.outcome : null;
@@ -344,6 +347,7 @@ export const OpenWorkMemory = async (factoryInput?: unknown, _options?: unknown,
     if (!lastUser) return;
     if (lastAssistant && lastExtractedBySession.get(sessionID) === lastAssistant.id) return;
     if (lastAssistant) lastExtractedBySession.set(sessionID, lastAssistant.id);
+    if (detectMemoryCommand(lastUser.text)) return;
     const exchangeParts = [
       lastAssistant ? `Assistant: ${lastAssistant.text}` : "",
       `User: ${lastUser.text}`,
@@ -357,6 +361,7 @@ export const OpenWorkMemory = async (factoryInput?: unknown, _options?: unknown,
           exchange,
           sessionId: sessionID,
           ...(model ? { model } : {}),
+          ...(extractEngine ? { engine: extractEngine } : {}),
         },
       });
     } catch {

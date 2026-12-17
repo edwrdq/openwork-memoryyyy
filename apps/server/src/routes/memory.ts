@@ -44,7 +44,13 @@ interface RegisterMemoryRoutesOptions {
   env?: EnvService;
   memoryRoot?: string;
   completeMemory?: MemoryCompletion;
-  providerCatalog?: (workspaceId: string) => Promise<Record<string, Record<string, unknown>> | null>;
+  engineCompleteMemory?: (input: {
+    workspaceId: string;
+    sessionId: string;
+    system: string;
+    prompt: string;
+    signal?: AbortSignal;
+  }) => Promise<string>;
   now?: () => number;
 }
 
@@ -71,6 +77,7 @@ const extractSchema = z.object({
   }).optional(),
   force: z.boolean().optional(),
   allowSensitive: z.boolean().optional(),
+  engine: z.literal("v2").optional(),
 });
 
 const forgetSchema = z.object({
@@ -213,12 +220,23 @@ export function registerMemoryRoutes(options: RegisterMemoryRoutesOptions): void
     let decision: ExtractionDecision;
     try {
       const topics = await listMemoryTopics(storeOptions);
-      const complete = options.completeMemory ?? createRuntimeMemoryCompletion({
-        config,
-        workspaceId: workspace.id,
-        env: options.env,
-        ...(options.providerCatalog ? { providerCatalog: () => options.providerCatalog!(workspace.id) } : {}),
-      });
+      const complete: MemoryCompletion = body.engine === "v2"
+        ? async (input) => {
+            if (!body.sessionId) throw new Error("No model provider is available for memory extraction.");
+            if (!options.engineCompleteMemory) throw new Error("No model provider is available for memory extraction.");
+            return options.engineCompleteMemory({
+              workspaceId: workspace.id,
+              sessionId: body.sessionId,
+              system: input.system,
+              prompt: input.prompt,
+              ...(input.signal ? { signal: input.signal } : {}),
+            });
+          }
+        : options.completeMemory ?? createRuntimeMemoryCompletion({
+            config,
+            workspaceId: workspace.id,
+            env: options.env,
+          });
       decision = await extractMemoryFromExchange({
         exchange: body.exchange,
         complete,
@@ -268,7 +286,7 @@ export function registerMemoryRoutes(options: RegisterMemoryRoutesOptions): void
       const message = error instanceof Error ? error.message : "Memory extraction failed.";
       const outcome: MemoryExtractionOutcome = {
         remembered: false,
-        skipped: /no model provider/i.test(message) ? "model_unavailable" : "error",
+        skipped: body.engine === "v2" || /no model provider/i.test(message) ? "model_unavailable" : "error",
         message,
       };
       return noStore(jsonResponse({ outcome }));

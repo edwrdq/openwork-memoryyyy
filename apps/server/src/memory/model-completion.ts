@@ -17,20 +17,14 @@ export type MemoryCompletionTarget = {
 };
 
 const PREFERRED_PROVIDERS = ["openwork", "openwork-free"];
-const KNOWN_PROVIDER_DEFAULTS: Record<string, { baseUrl?: string; npm?: string }> = {
-  openrouter: { baseUrl: "https://openrouter.ai/api/v1", npm: "@openrouter/ai-sdk-provider" },
-  openai: { baseUrl: "https://api.openai.com/v1", npm: "@ai-sdk/openai" },
-  anthropic: { baseUrl: "https://api.anthropic.com", npm: "@ai-sdk/anthropic" },
-  google: { baseUrl: "https://generativelanguage.googleapis.com", npm: "@ai-sdk/google" },
-};
 
 function trimmedString(value: unknown): string {
   return typeof value === "string" ? value.trim() : "";
 }
 
-function providerBaseUrl(provider: Record<string, unknown>, providerId = ""): string {
+function providerBaseUrl(provider: Record<string, unknown>): string {
   const options = isRecord(provider.options) ? provider.options : {};
-  const base = trimmedString(options.baseURL) || trimmedString(provider.api) || KNOWN_PROVIDER_DEFAULTS[providerId]?.baseUrl || "";
+  const base = trimmedString(options.baseURL) || trimmedString(provider.api);
   if (!base) return "";
   try {
     const url = new URL(base);
@@ -94,7 +88,7 @@ export function resolveMemoryCompletionTarget(input: {
   const build = (providerId: string, modelId: string): MemoryCompletionTarget | null => {
     const provider = input.providers[providerId];
     if (!provider) return null;
-    const baseUrl = providerBaseUrl(provider, providerId);
+    const baseUrl = providerBaseUrl(provider);
     const credential = providerCredential(provider, input.envValues) || input.providerKeys?.get(providerId)?.trim() || "";
     if (!baseUrl || !credential) return null;
     const modelEntry = isRecord(provider.models) ? provider.models[modelId] : undefined;
@@ -103,7 +97,7 @@ export function resolveMemoryCompletionTarget(input: {
     return {
       providerId,
       modelId: requestModelId,
-      npm: trimmedString(provider.npm) || KNOWN_PROVIDER_DEFAULTS[providerId]?.npm || "",
+      npm: trimmedString(provider.npm),
       baseUrl,
       credential,
       headers: providerHeaders(provider),
@@ -241,16 +235,14 @@ export function createRuntimeMemoryCompletion(options: {
   workspaceId: string;
   env?: EnvService;
   fetchImpl?: typeof fetch;
-  providerCatalog?: () => Promise<Record<string, Record<string, unknown>> | null>;
 }): MemoryCompletion {
   const fetchImpl = options.fetchImpl ?? externalFetch;
   return async (input: MemoryCompletionInput): Promise<string> => {
-    const [runtime, envValues, localAuth, userFile, catalogProviders] = await Promise.all([
+    const [runtime, envValues, localAuth, userFile] = await Promise.all([
       readEffectiveRuntimeOpencodeConfig(options.config, options.workspaceId),
       readCredentialValues(options.env),
       readLocalProviderAuth().catch(() => ({ apiKeys: new Map<string, string>(), signIns: new Set<string>() })),
       readUserConfigProviders().catch(() => ({ directory: "", providers: {} })),
-      options.providerCatalog ? options.providerCatalog().catch(() => null) : Promise.resolve(null),
     ]);
     const runtimeProviders = runtimeProviderMap(runtime);
     const userTemplate = await resolveProviderConfigTemplates(
@@ -267,7 +259,6 @@ export function createRuntimeMemoryCompletion(options: {
     const providers: Record<string, Record<string, unknown>> = {
       ...Object.fromEntries(Object.entries(userTemplate.providers).filter((entry): entry is [string, Record<string, unknown>] => isRecord(entry[1]))),
       ...runtimeProviders,
-      ...(catalogProviders ?? {}),
     };
     const target = resolveMemoryCompletionTarget({
       providers,

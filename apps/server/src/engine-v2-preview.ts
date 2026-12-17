@@ -173,7 +173,7 @@ export interface EngineV2Preview {
   reloadConfig(timeoutMs: number): Promise<void>;
   refreshProviders(): Promise<void>;
   refreshGatewayInventory(): void;
-  memoryProviders(workspaceId: string): Promise<Record<string, Record<string, unknown>> | null>;
+  generateMemoryCompletion(input: { workspaceId: string; sessionId: string; system: string; prompt: string }): Promise<string>;
   syncWorkspaceMcp(workspaceId: string, directory: string, options?: { reconnect?: string[]; servers?: string[]; background?: boolean }): Promise<void>;
   settleWorkspaceMcp(workspaceId: string, directory: string, server: string): Promise<void>;
   warmWorkspace(workspaceId: string, directory: string): void;
@@ -485,52 +485,26 @@ export async function readEngineV2NativeProviders(
   return response?.status === 200 ? parseEngineV2NativeProviders(response.json) : new Map();
 }
 
-export async function readEngineMemoryProviders(
+export async function generateEngineMemoryText(
   active: Pick<ManagedOpencodeV2Server, "fetchJson">,
-  directory: string,
-): Promise<Record<string, Record<string, unknown>> | null> {
-  const [providerResponse, modelResponse] = await Promise.all([
-    active.fetchJson("/api/provider", { directory, timeoutMs: 5_000 }).catch(() => undefined),
-    active.fetchJson("/api/model", { directory, timeoutMs: 5_000 }).catch(() => undefined),
-  ]);
-  if (providerResponse?.status !== 200 || !isRecord(providerResponse.json) || !Array.isArray(providerResponse.json.data)) return null;
-  const providers = providerResponse.json.data.filter(isRecord);
-  const models = modelResponse?.status === 200 && isRecord(modelResponse.json) && Array.isArray(modelResponse.json.data)
-    ? modelResponse.json.data.filter(isRecord) : [];
-  const result: Record<string, Record<string, unknown>> = {};
-  for (const provider of providers) {
-    const id = typeof provider.id === "string" ? provider.id : "";
-    if (!id) continue;
-    const settings = isRecord(provider.settings) ? provider.settings : {};
-    const baseURL = typeof settings.baseURL === "string" && settings.baseURL.trim()
-      ? settings.baseURL.trim()
-      : typeof provider.api === "string" && provider.api.trim() ? provider.api.trim() : undefined;
-    const apiKey = typeof settings.apiKey === "string" ? settings.apiKey.trim() : "";
-    const npm = typeof provider.package === "string" ? provider.package : typeof provider.npm === "string" ? provider.npm : "";
-    const headers = isRecord(provider.headers) ? provider.headers : undefined;
-    const options: Record<string, unknown> = {
-      ...(baseURL ? { baseURL } : {}),
-      ...(apiKey ? { apiKey } : {}),
-      ...(headers ? { headers } : {}),
-    };
-    const providerModels: Record<string, unknown> = {};
-    for (const model of models) {
-      if (model.providerID !== id || typeof model.id !== "string" || !model.id.trim()) continue;
-      providerModels[model.id] = {
-        ...(typeof model.name === "string" ? { name: model.name } : {}),
-        ...(typeof model.modelID === "string" && model.modelID.trim() && model.modelID.trim() !== model.id
-          ? { id: model.modelID.trim() } : {}),
-      };
-    }
-    result[id] = {
-      ...(typeof provider.name === "string" ? { name: provider.name } : {}),
-      ...(npm ? { npm } : {}),
-      ...(Object.keys(options).length ? { options } : {}),
-      ...(Object.keys(providerModels).length ? { models: providerModels } : {}),
-      ...(Array.isArray(provider.env) ? { env: provider.env.filter((name): name is string => typeof name === "string" && name.trim().length > 0) } : {}),
-    };
+  input: { directory: string; sessionId: string; prompt: string },
+): Promise<string> {
+  const response = await active.fetchJson(`/api/session/${encodeURIComponent(input.sessionId)}/generate`, {
+    method: "POST",
+    directory: input.directory,
+    body: { prompt: input.prompt },
+    timeoutMs: 25_000,
+  });
+  if (response.status < 200 || response.status >= 300) {
+    throw new Error(`Memory extraction model request failed with status ${response.status}.`);
   }
-  return Object.keys(result).length ? result : null;
+  const payload = isRecord(response.json) ? response.json : {};
+  const data = isRecord(payload.data) ? payload.data : undefined;
+  const text = data && typeof data.text === "string"
+    ? data.text.trim()
+    : typeof payload.text === "string" ? payload.text.trim() : "";
+  if (!text) throw new Error("Memory extraction model returned no text.");
+  return text;
 }
 
 export async function userConfigProviders(
@@ -1659,11 +1633,14 @@ export function createEngineV2Preview(options: {
         && providerSessionIdentity(current) === providerSessionIdentity(session) ? verified : null;
     },
     refreshGatewayInventory: () => { providerSessionBridge?.invalidateInventory(); },
-    memoryProviders: async (workspaceId) => {
+    generateMemoryCompletion: async ({ workspaceId, sessionId, system, prompt }) => {
       const workspace = config.workspaces.find((entry) => entry.id === workspaceId);
       const active = sidecar;
-      if (!running || !active || !workspace?.path) return null;
-      return readEngineMemoryProviders(active, workspace.path);
+      if (!running || !active || !workspace?.path || !sessionId) {
+        throw new Error("No model provider is available for memory extraction.");
+      }
+      const combined = [system.trim(), prompt].filter(Boolean).join("\n\n");
+      return generateEngineMemoryText(active, { directory: workspace.path, sessionId, prompt: combined });
     },
     syncWorkspaceMcp, settleWorkspaceMcp, warmWorkspace, settleWorkspaceSkills, stop };
 }
