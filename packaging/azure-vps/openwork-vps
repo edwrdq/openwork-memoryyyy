@@ -36,6 +36,10 @@ usage: sudo openwork-vps <command>
   task edit <name>               edit a task's prompt in $EDITOR
   task run <name>                run a task now
   task remove <name>             delete a task and its schedule
+
+  memory-sync setup <git-remote-url>
+                                 keep the memory folder in sync with another
+                                 machine through a private git repo
 EOF
 }
 
@@ -150,6 +154,16 @@ cmd_task_remove() {
   echo "removed $name"
 }
 
+cmd_memory_sync() {
+  need_root
+  local script=/usr/local/lib/openwork-vps/memory-sync.sh
+  [ -x "$script" ] || die "memory-sync.sh is missing; run the installer again"
+  if [ "${1:-}" != "setup" ] || [ -z "${2:-}" ]; then
+    die "usage: sudo openwork-vps memory-sync setup <git-remote-url>"
+  fi
+  bash "$script" "$@"
+}
+
 case "${1:-}" in
   status) cmd_status ;;
   url) cmd_url ;;
@@ -160,6 +174,7 @@ case "${1:-}" in
   restart) need_root; systemctl restart openwork.service ;;
   update) cmd_update ;;
   timezone) need_root; [ -n "${2:-}" ] || die "usage: timezone <Area/City>"; timedatectl set-timezone "$2"; timedatectl | sed -n 's/^ *Time zone: //p' ;;
+  memory-sync) shift; cmd_memory_sync "$@" ;;
   task)
     sub="${2:-}"; shift 2 || true
     case "$sub" in
