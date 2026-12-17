@@ -44,6 +44,8 @@ tailnet_name() {
 }
 
 cmd_url() {
+  local stored; stored="$(env_value OPENWORK_PUBLIC_URL 2>/dev/null || true)"
+  if [ -n "$stored" ]; then echo "$stored"; return; fi
   local name; name="$(tailnet_name)"
   [ -n "$name" ] || die "Tailscale is not signed in; run: sudo tailscale up --ssh"
   echo "https://$name"

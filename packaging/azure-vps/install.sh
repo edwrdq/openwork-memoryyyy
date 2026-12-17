@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
-# Sets up this fork of OpenWork on a small Ubuntu VM (built for the free Azure
-# for Students B-series sizes). Safe to run again: it keeps tokens, memory,
-# workspace files and scheduled tasks, and upgrades everything else.
+# Sets up this fork of OpenWork on an always-on Linux machine: a homelab
+# running Ubuntu, Debian or an Arch-based distro (Arch, CachyOS, EndeavourOS),
+# or a small Ubuntu VM such as the free Azure for Students B-series sizes.
+# Safe to run again: it keeps tokens, memory, workspace files and scheduled
+# tasks, and upgrades everything else.
 #
 #   curl -fsSL https://raw.githubusercontent.com/edwrdq/openwork-memoryyyy/dev/packaging/azure-vps/install.sh | sudo bash
 #
@@ -21,25 +23,39 @@ log() { printf '\n==> %s\n' "$*"; }
 die() { echo "install.sh: $*" >&2; exit 1; }
 
 [ "$(id -u)" -eq 0 ] || die "run as root (sudo bash install.sh)"
-command -v apt-get >/dev/null || die "this script expects Ubuntu or Debian"
+if command -v apt-get >/dev/null; then PKG=apt
+elif command -v pacman >/dev/null; then PKG=pacman
+else die "this script supports Ubuntu, Debian and Arch-based systems"; fi
+command -v systemctl >/dev/null || die "this script needs systemd"
 
 fetch() { # fetch <relative path> <destination>
   if [ -n "$SRC" ] && [ -f "$SRC/$1" ]; then cp "$SRC/$1" "$2"; else curl -fsSL "$RAW/$1" -o "$2"; fi
 }
 
 log "System packages"
-export DEBIAN_FRONTEND=noninteractive
-apt-get update -qq
-apt-get install -y -qq ca-certificates curl git jq tar xz-utils unzip >/dev/null
+if [ "$PKG" = apt ]; then
+  export DEBIAN_FRONTEND=noninteractive
+  apt-get update -qq
+  apt-get install -y -qq ca-certificates curl git jq openssl tar xz-utils unzip >/dev/null
+else
+  # No -Sy: refreshing the database without a full upgrade is a partial
+  # upgrade on Arch. If a package 404s, run `sudo pacman -Syu` and re-run.
+  pacman -S --needed --noconfirm ca-certificates curl git jq openssl tar xz unzip tailscale \
+    || die "pacman could not install packages; run 'sudo pacman -Syu' first, then re-run this script"
+fi
 
 if [ -n "${OPENWORK_TZ:-}" ]; then timedatectl set-timezone "$OPENWORK_TZ"; fi
 
-log "Swap (1 GiB VMs need it for the agent engine)"
+log "Swap (small machines need it for the agent engine)"
 mem_kib="$(awk '/MemTotal/ {print $2}' /proc/meminfo)"
 if [ "$mem_kib" -lt 3000000 ] && [ -z "$(swapon --show --noheadings)" ]; then
-  fallocate -l 2G /swapfile
-  chmod 600 /swapfile
-  mkswap /swapfile >/dev/null
+  if [ "$(findmnt -no FSTYPE /)" = btrfs ]; then
+    btrfs filesystem mkswapfile --size 2g /swapfile >/dev/null
+  else
+    fallocate -l 2G /swapfile
+    chmod 600 /swapfile
+    mkswap /swapfile >/dev/null
+  fi
   swapon /swapfile
   grep -q '^/swapfile ' /etc/fstab || echo '/swapfile none swap sw 0 0' >>/etc/fstab
   echo 'vm.swappiness=20' >/etc/sysctl.d/90-openwork-swap.conf
@@ -102,9 +118,25 @@ systemctl daemon-reload
 log "openwork-server (this fork's build, with memory)"
 OPENWORK_FORK_REPO="$FORK_REPO" openwork-vps update
 
+set_env() { # set_env <NAME> <value>: add or replace one line in openwork.env
+  if grep -q "^$1=" /etc/openwork/openwork.env; then
+    sed -i "s|^$1=.*|$1=$2|" /etc/openwork/openwork.env
+  else
+    echo "$1=$2" >>/etc/openwork/openwork.env
+  fi
+}
+
+log "Port 8787"
+listener="$(ss -Hltnp 'sport = :8787' 2>/dev/null || true)"
+if [ -n "$listener" ] && ! systemctl is-active --quiet openwork.service; then
+  die "something else already listens on port 8787: $listener"
+fi
+
 log "Tailscale (private HTTPS for your phone; no public ports)"
-command -v tailscale >/dev/null || curl -fsSL https://tailscale.com/install.sh | sh
+if ! command -v tailscale >/dev/null; then curl -fsSL https://tailscale.com/install.sh | sh; fi
+systemctl enable --now tailscaled >/dev/null
 if ! tailscale status >/dev/null 2>&1; then
+  # A new node is named "openwork"; a machine already on your tailnet keeps its name.
   if [ -n "${TS_AUTHKEY:-}" ]; then
     tailscale up --ssh --hostname openwork --authkey "$TS_AUTHKEY"
   else
@@ -114,12 +146,21 @@ if ! tailscale status >/dev/null 2>&1; then
 fi
 ts_name="$(tailscale status --json | jq -r '.Self.DNSName' | sed 's/\.$//')"
 [ -n "$ts_name" ] && [ "$ts_name" != null ] || die "could not read this machine's Tailscale name"
-if grep -q '^OPENWORK_ALLOWED_HOSTS=' /etc/openwork/openwork.env; then
-  sed -i "s/^OPENWORK_ALLOWED_HOSTS=.*/OPENWORK_ALLOWED_HOSTS=$ts_name/" /etc/openwork/openwork.env
-else
-  echo "OPENWORK_ALLOWED_HOSTS=$ts_name" >>/etc/openwork/openwork.env
+
+# A homelab may already publish something on 443 with tailscale serve: never
+# replace it. OPENWORK_HTTPS_PORT picks another port (e.g. 8443).
+https_port="${OPENWORK_HTTPS_PORT:-443}"
+serve_json="$(tailscale serve status --json 2>/dev/null || echo '{}')"
+existing="$(jq -r --arg key "$ts_name:$https_port" '.Web[$key].Handlers["/"].Proxy // empty' <<<"$serve_json")"
+taken="$(jq -r --arg port "$https_port" '.TCP[$port] // empty | tostring' <<<"$serve_json")"
+if [ -n "$taken" ] && [ "$existing" != "http://127.0.0.1:8787" ]; then
+  die "tailscale serve already uses HTTPS port $https_port on this machine; re-run with OPENWORK_HTTPS_PORT=8443"
 fi
-tailscale serve --bg --https=443 http://127.0.0.1:8787 >/dev/null
+tailscale serve --bg --https="$https_port" http://127.0.0.1:8787 >/dev/null
+public_url="https://$ts_name"
+[ "$https_port" = 443 ] || public_url="$public_url:$https_port"
+set_env OPENWORK_ALLOWED_HOSTS "$ts_name"
+set_env OPENWORK_PUBLIC_URL "$public_url"
 
 log "Starting OpenWork"
 systemctl enable openwork.service >/dev/null
@@ -134,7 +175,7 @@ cat <<EOF
 
 OpenWork is running.
 
-  Open on your phone (with the Tailscale app on):  https://$ts_name
+  Open on your phone (with the Tailscale app on):  $public_url
   Sign-in token (paste once):                      sudo openwork-vps token
   Memory files:                                    /home/openwork/.openwork/memory/
   Schedule a task:                                 sudo openwork-vps task add check-email "Mon..Fri 08:00"

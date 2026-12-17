@@ -60,6 +60,34 @@ tarball to the `vps-server` release. The VM downloads that tarball and never
 compiles anything. Later pushes to `dev` that touch the app or server rebuild
 it automatically.
 
+## Installing on a homelab instead of Azure
+
+The same installer works on a machine you own running Ubuntu, Debian, or an
+Arch-based distro (Arch, CachyOS, EndeavourOS) with systemd. Skip steps 2
+and 3, run this on the homelab, then continue at step 4:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/edwrdq/openwork-memoryyyy/dev/packaging/azure-vps/install.sh \
+  | sudo OPENWORK_TZ=America/New_York bash
+```
+
+- **Tailscale:** if the machine is already on your tailnet, it keeps its
+  name and the URL is `https://<its-name>.<tailnet>.ts.net`. If it isn't,
+  the installer prints a sign-in link; no auth key is needed.
+- **Arch-based systems:** packages come from `pacman`, with no full system
+  upgrade. If pacman can't find a package, run `sudo pacman -Syu` first,
+  then re-run the installer.
+- **Ports:** the installer stops rather than take over a port. If something
+  else listens on 8787, it says so. If `tailscale serve` already publishes
+  something on HTTPS port 443, re-run with `OPENWORK_HTTPS_PORT=8443`; the
+  URL then ends in `:8443`.
+- **Power:** turn on "Restore on AC power loss" in the BIOS, so the machine
+  boots on its own when power comes back. OpenWork, Tailscale and missed
+  scheduled runs all resume on boot.
+- **What the agent can touch:** it runs as the `openwork` user, and its
+  workspace is `/home/openwork/workspace`. It has no sudo and can't read your
+  own home folder. Put files there that you want it to work on.
+
 ## 2. Create the VM, with no public IP
 
 > **Do not associate a public IP with this VM.** Free services cover the VM
