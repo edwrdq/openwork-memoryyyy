@@ -289,6 +289,123 @@ Back up the memory any time:
 tailscale ssh azureuser@openwork 'sudo tar -C /home/openwork/.openwork -czf - memory' > memory-backup.tgz
 ```
 
+### Keep the memory in sync across machines
+
+The git sync is one folder on two Linux machines. Let one be the one that stays
+on all the time and only restart the other one at home: turn sync on while you
+are there, and let the other machine leave its copy behind. Only one machine
+writes at any moment.
+
+```mermaid
+flowchart LR
+  H["homelab, always on<br/>/home/openwork/.openwork/memory"] -->|push| R[("private git remote")]
+  P["your PC, only on sometimes<br/>~/.openwork/memory"] -->|push| R
+  R -->|pull| H
+  R -->|pull| P
+```
+
+The sync is a plain script outside the app. It reads and writes the memory
+folder through git, so the memory feature itself is untouched: the same topics
+and the same index, on both machines.
+
+#### 1. Create a private remote
+
+Create an empty private repo (GitHub is fine) and don't let it initialize with
+a README. Copy its SSH URL, `git@github.com:you/openwork-memory.git`.
+
+#### 2. A read/write deploy key per machine
+
+Each machine gets its own key, so you can revoke one without touching the
+other. On the machine:
+
+```bash
+ssh-keygen -t ed25519 -N '' -f ~/.ssh/openwork-memory -C "$(hostname)-openwork-memory"
+cat ~/.ssh/openwork-memory.pub
+```
+
+Paste that into the repo's **Settings › Deploy keys › Add deploy key** and
+tick **Allow write access**. Do it once per machine with its own `.pub`.
+
+#### 3. Setup on the homelab (server machine)
+
+```bash
+sudo openwork-vps memory-sync setup git@github.com:you/openwork-memory.git
+```
+
+That is the whole setup. `openwork-vps` is only on the machine where you ran
+the installer, which is why the PC below uses the standalone script instead.
+
+#### 4. Setup on your PC (desktop app)
+
+The desktop app keeps its memory in `~/.openwork/memory/`. Download the script
+from this folder and run it as yourself, no sudo:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/edwrdq/openwork-memoryyyy/dev/packaging/azure-vps/memory-sync.sh \
+  -o ~/openwork-memory-sync.sh
+chmod +x ~/openwork-memory-sync.sh
+~/openwork-memory-sync.sh setup git@github.com:you/openwork-memory.git
+```
+
+#### 5. Pick the model that merges a changed topic
+
+`MEMORY.md` and `transcripts/` merge without a model. When the same topic was
+edited on both sides, the merge asks a model to combine the two versions. Put
+the endpoint and key in the env file, never in the memory folder:
+
+```bash
+# homelab, as root
+cat > /etc/openwork/memory-sync.env <<'EOF'
+OPENWORK_MEMORY_SYNC_BASE_URL=https://openrouter.ai/api/v1
+OPENWORK_MEMORY_SYNC_MODEL=google/gemini-2.0-flash-lite-001
+OPENWORK_MEMORY_SYNC_API_KEY=sk-or-v1-...
+EOF
+chmod 0640 /etc/openwork/memory-sync.env
+chown root:openwork /etc/openwork/memory-sync.env
+
+# your PC, as yourself
+install -m 600 /dev/null ~/.config/openwork/memory-sync.env
+$EDITOR ~/.config/openwork/memory-sync.env
+```
+
+Anything OpenAI-compatible works: OpenRouter, OpenAI, Groq, a local server.
+Without a key, or if the model fails, sync still finishes; the older rule
+below keeps both versions.
+
+**Free models on OpenRouter may log your prompts and train on them.** Turning
+that off is account-wide: open **openrouter.ai › Settings › Privacy** and set
+"Enable training and logging" to off, and set a data policy on your key.
+Anything whose frontmatter says `sensitive: true` is never sent to a model at
+all; those always take the keep-both path.
+
+#### 6. Reading the log
+
+```bash
+# homelab, as root
+journalctl -u openwork-memory-sync -n 50
+
+# your PC, as yourself
+journalctl --user -u openwork-memory-sync -n 50
+```
+
+Every run says one of three things: nothing changed, pushed N changes, or
+pulled N changes. A run with no network writes a line and exits 0; it retries
+on the next timer tick.
+
+#### 7. When a topic can't be merged automatically
+
+A failed merge never picks a winner. It keeps your version as the topic and
+writes theirs beside it:
+
+```
+topics/<slug>.conflict-<machine>-<timestamp>.md
+```
+
+The file has its own line in `MEMORY.md`, so it shows up in the UI. Open
+**Settings › Memory**, read both, copy over what you want, then delete the
+`.conflict-` file. To hide it without losing it, rename it to end in
+`.md.keep`; the sync leaves those alone.
+
 ## Day to day
 
 ```bash
@@ -310,3 +427,7 @@ release is upstream's and doesn't include the memory feature.
 - **Slow or killed under load.** 1 GiB is enough for one task at a time.
   Space schedules a few minutes apart, and check `free -h` for swap use.
 - **The server won't start.** Run `journalctl -u openwork -n 100`.
+- **Sync says the remote rejected the push.** The deploy key needs write
+  access, and the branch must not be protected against it.
+- **A `.md.keep` file.** One side hid a `.conflict-` topic from sync by renaming
+  it. Delete it once you have merged what you needed.

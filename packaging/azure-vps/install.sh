@@ -120,6 +120,8 @@ install -d /usr/local/lib/openwork-vps
 fetch run-task.mjs /usr/local/lib/openwork-vps/run-task.mjs
 fetch openwork-vps /usr/local/bin/openwork-vps
 chmod 0755 /usr/local/bin/openwork-vps
+fetch memory-sync.sh /usr/local/lib/openwork-vps/memory-sync.sh
+chmod 0755 /usr/local/lib/openwork-vps/memory-sync.sh
 fetch systemd/openwork.service /etc/systemd/system/openwork.service
 fetch systemd/openwork-task@.service /etc/systemd/system/openwork-task@.service
 systemctl daemon-reload
