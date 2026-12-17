@@ -120,6 +120,7 @@ export interface ServerConfig {
   freshInstallEngine?: "v2";
   engineAutoUpgrade?: boolean;
   engineForcePolicy?: boolean;
+  vpsDesktopEnabled?: boolean;
 }
 
 export interface Capabilities {

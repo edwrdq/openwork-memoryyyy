@@ -130,6 +130,7 @@ import { showSideChatTab } from "../links/side-question-store";
 import { RetainedArtifactSurface } from "../../dashboard/retained-artifact-surface";
 import { CloudComputerControl } from "../computer/cloud-computer-control";
 import { ComputerControl } from "../computer/computer-control";
+import { VpsDesktopControl } from "../computer/vps-desktop-control";
 import { useComputerEndTurn } from "../computer/computer-store";
 import { TerminalDock } from "../terminal/terminal-dock";
 import { useActivePanelTab, usePanelTabStore, useSessionPanelState } from "../panel/panel-tab-store";
@@ -1981,6 +1982,7 @@ export function SessionPage(props: SessionPageProps) {
                 </DropdownMenuContent>
               </DropdownMenu>
               {!isElectronRuntime() && props.openworkServerClient ? <CloudComputerControl client={props.openworkServerClient} /> : null}
+              {!isElectronRuntime() && props.openworkServerClient ? <VpsDesktopControl client={props.openworkServerClient} /> : null}
               <MemoryIndicator client={props.openworkServerClient} workspaceId={props.runtimeWorkspaceId ?? ""} />
               {computerUse && props.selectedSessionId ? <ComputerControl key={props.selectedSessionId} sessionId={props.selectedSessionId} /> : null}
               {startSideChatButton}

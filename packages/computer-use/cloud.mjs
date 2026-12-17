@@ -107,6 +107,28 @@ export async function createCloudComputer({ directory, display = ":99", enabled,
     if (closed || paused || !current || current.generation !== generation) throw failure("paused", "Computer control was interrupted. Observe again after Continue.");
     current.signal.throwIfAborted();
   }
+  /** Rejects an agent operation as soon as Take over, Stop or a timeout aborts its signal, even if a provider command is slow. */
+  function abortable(work, operation) {
+    const interrupted = () => failure("paused", "Computer control was interrupted. Observe again after Continue.");
+    if (operation.signal.aborted) {
+      return Promise.reject(operation.controller.signal.aborted || paused || closed || operation.generation !== generation
+        ? interrupted() : operation.signal.reason ?? new DOMException("The operation was aborted.", "AbortError"));
+    }
+    return new Promise((resolve, reject) => {
+      let settled = false;
+      const onAbort = () => {
+        if (settled) return;
+        settled = true;
+        reject(operation.controller.signal.aborted || paused || closed || operation.generation !== generation
+          ? interrupted() : operation.signal.reason ?? new DOMException("The operation was aborted.", "AbortError"));
+      };
+      operation.signal.addEventListener("abort", onAbort, { once: true });
+      Promise.resolve(work).then(
+        (value) => { if (settled) return; settled = true; operation.signal.removeEventListener("abort", onAbort); resolve(value); },
+        (error) => { if (settled) return; settled = true; operation.signal.removeEventListener("abort", onAbort); reject(error); },
+      );
+    });
+  }
   function dismissApprovals() { for (const pending of [...approvals.values()]) pending.settle(false); }
   /**
    * Asks the person, in the conversation whose operation is running, whether a named secret may be entered on `site`.
@@ -210,8 +232,11 @@ export async function createCloudComputer({ directory, display = ":99", enabled,
     if (owned.size === 0) enrolled.delete(sessionId);
     return removed;
   }
-  async function halt() {
+  function interrupt() {
     generation++; current?.controller.abort(); dismissApprovals(); browser.pause(); browser.invalidate();
+  }
+  async function halt() {
+    interrupt();
     if (owner) await control.halt({ sessionId: owner });
   }
   const authorityTimer = setInterval(() => { void authorize().catch(() => {}); }, 30_000);
@@ -231,6 +256,7 @@ export async function createCloudComputer({ directory, display = ":99", enabled,
         const controller = new AbortController();
         limit = operationLimit(operationMs);
         current = { controller, generation, limit, signal: AbortSignal.any([signal, controller.signal, limit.signal]) };
+        const operation = current;
         onActivity();
         assertActive();
         if (path === "/computer/program") {
@@ -239,8 +265,8 @@ export async function createCloudComputer({ directory, display = ":99", enabled,
           const { runComputerProgram } = await import("@openwork/computer-use/runtime");
           // The organization picks the interpreter; nothing in the request body can. Unreadable means the original.
           assertActive();
-          const signal = current.signal;
-          return await runComputerProgram(body, {
+          const programSignal = operation.signal;
+          const result = await abortable(runComputerProgram(body, {
             computer: async (name, args, signal) => {
               assertActive(); browser.invalidate();
               const result = await control.execute({ sessionId: body.sessionId, name, args }, { signal, includePostImage: false });
@@ -251,10 +277,12 @@ export async function createCloudComputer({ directory, display = ":99", enabled,
               const result = await browser.request({ sessionId: body.sessionId, operation, args }, { signal, recovery: body.browserRecovery === true });
               assertActive(); return result;
             },
-          }, signal);
+          }, programSignal), operation);
+          assertActive();
+          return result;
         }
         if (path === "/browser/task") {
-          const result = await browser.request(body, { signal: current.signal, recovery: body.browserRecovery === true });
+          const result = await abortable(browser.request(body, { signal: operation.signal, recovery: body.browserRecovery === true }), operation);
           assertActive();
           return result;
         }
@@ -265,18 +293,20 @@ export async function createCloudComputer({ directory, display = ":99", enabled,
           if (body.name !== "computer_apps" && owner) await control.endTurn({ sessionId: owner });
           browser.invalidate();
           assertActive();
-          const script = body.name === "computer_app_script" ? applications.script(body.args, current.signal) : null;
+          const script = body.name === "computer_app_script" ? applications.script(body.args, operation.signal) : null;
           if (script) runningScript = script;
           let result;
-          try { result = body.name === "computer_apps" ? await applications.list()
-            : body.name === "computer_launch" ? await applications.launch(body.args, current.signal)
-            : await script;
+          try {
+            const work = body.name === "computer_apps" ? applications.list()
+              : body.name === "computer_launch" ? applications.launch(body.args, operation.signal)
+              : script;
+            result = await abortable(work, operation);
           } finally { if (runningScript === script) runningScript = null; }
           assertActive();
           return { ...(result?.ok === false ? { isError: true } : {}), content: [{ type: "text", text: JSON.stringify(result) }] };
         }
         browser.invalidate();
-        const result = await control.execute(body, { signal: current.signal });
+        const result = await abortable(control.execute(body, { signal: operation.signal }), operation);
         assertActive();
         return result;
       } finally { limit?.end(); busy = false; current = null; onActivity(); }
@@ -381,8 +411,9 @@ export async function createCloudComputer({ directory, display = ":99", enabled,
       await authorize();
       if (input.action === "takeover" || input.action === "stop") {
         paused = true;
-        await halt();
-        await runningScript?.catch(() => {});
+        interrupt();
+        void runningScript?.catch(() => {});
+        if (owner) void control.halt({ sessionId: owner }).catch(() => {});
         onActivity();
         return { ok: true, paused };
       }

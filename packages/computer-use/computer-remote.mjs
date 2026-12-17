@@ -396,7 +396,6 @@ export function createRemoteComputerAdapter({ id, label, driver, placement = "re
           close("Computer use ended.");
           closed = true;
           clearTimeout(frameTimer);
-          await queue;
           // A local helper process ends with its session.
           try { await driver.close?.(); } finally { onClose(); }
         },

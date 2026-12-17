@@ -1,11 +1,12 @@
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
-import { Readable } from "node:stream";
+import { Readable, type Duplex } from "node:stream";
 
 export type ServeOptions = {
   hostname: string;
   port: number;
   fetch: (request: Request) => Response | Promise<Response>;
   idleTimeout?: number;
+  onUpgrade?: (request: IncomingMessage, socket: Duplex, head: Buffer) => void | Promise<void>;
 };
 
 export type ServeResult = {
@@ -219,6 +220,13 @@ export function serve(options: ServeOptions): Promise<ServeResult> {
     }
   });
 
+  if (options.onUpgrade) {
+    server.on("upgrade", (request, socket, head) => {
+      Promise.resolve(options.onUpgrade?.(request, socket, head)).catch(() => {
+        if (!socket.destroyed) socket.destroy();
+      });
+    });
+  }
   if (options.idleTimeout) {
     server.keepAliveTimeout = options.idleTimeout * 1000;
   }

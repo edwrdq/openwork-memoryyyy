@@ -40,6 +40,10 @@ usage: sudo openwork-vps <command>
   memory-sync setup <git-remote-url>
                                  keep the memory folder in sync with another
                                  machine through a private git repo
+
+  desktop setup|start|stop|status|remove
+                                 optional virtual desktop with Chromium and a
+                                 password-protected live view (see desktop --help)
 EOF
 }
 
@@ -175,6 +179,15 @@ case "${1:-}" in
   update) cmd_update ;;
   timezone) need_root; [ -n "${2:-}" ] || die "usage: timezone <Area/City>"; timedatectl set-timezone "$2"; timedatectl | sed -n 's/^ *Time zone: //p' ;;
   memory-sync) shift; cmd_memory_sync "$@" ;;
+  desktop)
+    sub="${2:-}"; shift 2 || true
+    script="${OPENWORK_DESKTOP_SCRIPT:-/usr/local/lib/openwork-vps/desktop.sh}"
+    if [ ! -f "$script" ]; then
+      here="$(cd "$(dirname "${BASH_SOURCE[0]}")" 2>/dev/null && pwd || true)"
+      [ -n "$here" ] && [ -f "$here/desktop.sh" ] && script="$here/desktop.sh"
+    fi
+    [ -f "$script" ] || die "desktop.sh is missing; run the installer again"
+    exec bash "$script" "$sub" "$@" ;;
   task)
     sub="${2:-}"; shift 2 || true
     case "$sub" in
