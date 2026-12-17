@@ -38,10 +38,14 @@ if [ "$PKG" = apt ]; then
   apt-get update -qq
   apt-get install -y -qq ca-certificates curl git jq openssl tar xz-utils unzip >/dev/null
 else
-  # No -Sy: refreshing the database without a full upgrade is a partial
-  # upgrade on Arch. If a package 404s, run `sudo pacman -Syu` and re-run.
-  pacman -S --needed --noconfirm ca-certificates curl git jq openssl tar xz unzip tailscale \
-    || die "pacman could not install packages; run 'sudo pacman -Syu' first, then re-run this script"
+  # Install only what is missing. `pacman -S --needed` would still upgrade
+  # installed packages that are behind the sync database, which is a partial
+  # upgrade on Arch; installed packages are left to the system's own updates.
+  read -ra missing <<<"$(pacman -T ca-certificates curl git jq openssl tar xz unzip tailscale | tr '\n' ' ' || true)"
+  if [ "${#missing[@]}" -gt 0 ]; then
+    pacman -S --noconfirm "${missing[@]}" \
+      || die "pacman could not install ${missing[*]}; run 'sudo pacman -Syu' first, then re-run this script"
+  fi
 fi
 
 if [ -n "${OPENWORK_TZ:-}" ]; then timedatectl set-timezone "$OPENWORK_TZ"; fi
