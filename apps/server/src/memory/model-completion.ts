@@ -1,4 +1,6 @@
 import { readEffectiveRuntimeOpencodeConfig, runtimeProviderMap } from "../runtime-opencode-config-store.js";
+import { readLocalProviderAuth, readUserConfigProviders } from "../opencode-v2-local-auth.js";
+import { resolveProviderConfigTemplates } from "../provider-config-templates.js";
 import { externalFetch } from "../server-fetch.js";
 import { isRecord } from "../workspace-kv-store.js";
 import type { EnvService } from "../env-file.js";
@@ -15,14 +17,20 @@ export type MemoryCompletionTarget = {
 };
 
 const PREFERRED_PROVIDERS = ["openwork", "openwork-free"];
+const KNOWN_PROVIDER_DEFAULTS: Record<string, { baseUrl?: string; npm?: string }> = {
+  openrouter: { baseUrl: "https://openrouter.ai/api/v1", npm: "@openrouter/ai-sdk-provider" },
+  openai: { baseUrl: "https://api.openai.com/v1", npm: "@ai-sdk/openai" },
+  anthropic: { baseUrl: "https://api.anthropic.com", npm: "@ai-sdk/anthropic" },
+  google: { baseUrl: "https://generativelanguage.googleapis.com", npm: "@ai-sdk/google" },
+};
 
 function trimmedString(value: unknown): string {
   return typeof value === "string" ? value.trim() : "";
 }
 
-function providerBaseUrl(provider: Record<string, unknown>): string {
+function providerBaseUrl(provider: Record<string, unknown>, providerId = ""): string {
   const options = isRecord(provider.options) ? provider.options : {};
-  const base = trimmedString(options.baseURL) || trimmedString(provider.api);
+  const base = trimmedString(options.baseURL) || trimmedString(provider.api) || KNOWN_PROVIDER_DEFAULTS[providerId]?.baseUrl || "";
   if (!base) return "";
   try {
     const url = new URL(base);
@@ -80,26 +88,32 @@ function providerHeaders(provider: Record<string, unknown>): Record<string, stri
 export function resolveMemoryCompletionTarget(input: {
   providers: Record<string, Record<string, unknown>>;
   envValues: Map<string, string>;
+  providerKeys?: ReadonlyMap<string, string>;
   model?: { providerId: string; modelId: string };
 }): MemoryCompletionTarget | null {
   const build = (providerId: string, modelId: string): MemoryCompletionTarget | null => {
     const provider = input.providers[providerId];
     if (!provider) return null;
-    const baseUrl = providerBaseUrl(provider);
-    const credential = providerCredential(provider, input.envValues);
+    const baseUrl = providerBaseUrl(provider, providerId);
+    const credential = providerCredential(provider, input.envValues) || input.providerKeys?.get(providerId)?.trim() || "";
     if (!baseUrl || !credential) return null;
+    const modelEntry = isRecord(provider.models) ? provider.models[modelId] : undefined;
+    const requestModelId = isRecord(modelEntry) && typeof modelEntry.id === "string" && modelEntry.id.trim()
+      ? modelEntry.id.trim() : modelId;
     return {
       providerId,
-      modelId,
-      npm: trimmedString(provider.npm),
+      modelId: requestModelId,
+      npm: trimmedString(provider.npm) || KNOWN_PROVIDER_DEFAULTS[providerId]?.npm || "",
       baseUrl,
       credential,
       headers: providerHeaders(provider),
     };
   };
-  if (input.model && input.model.providerId.trim() && input.model.modelId.trim()) {
-    const requested = build(input.model.providerId.trim(), input.model.modelId.trim());
-    if (requested) return requested;
+  if (input.model) {
+    const providerId = input.model.providerId.trim();
+    const modelId = input.model.modelId.trim();
+    if (!providerId || !modelId) return null;
+    return build(providerId, modelId);
   }
   const ordered = [
     ...PREFERRED_PROVIDERS,
@@ -227,19 +241,45 @@ export function createRuntimeMemoryCompletion(options: {
   workspaceId: string;
   env?: EnvService;
   fetchImpl?: typeof fetch;
+  providerCatalog?: () => Promise<Record<string, Record<string, unknown>> | null>;
 }): MemoryCompletion {
   const fetchImpl = options.fetchImpl ?? externalFetch;
   return async (input: MemoryCompletionInput): Promise<string> => {
-    const [runtime, envValues] = await Promise.all([
+    const [runtime, envValues, localAuth, userFile, catalogProviders] = await Promise.all([
       readEffectiveRuntimeOpencodeConfig(options.config, options.workspaceId),
       readCredentialValues(options.env),
+      readLocalProviderAuth().catch(() => ({ apiKeys: new Map<string, string>(), signIns: new Set<string>() })),
+      readUserConfigProviders().catch(() => ({ directory: "", providers: {} })),
+      options.providerCatalog ? options.providerCatalog().catch(() => null) : Promise.resolve(null),
     ]);
+    const runtimeProviders = runtimeProviderMap(runtime);
+    const userTemplate = await resolveProviderConfigTemplates(
+      Object.fromEntries(Object.entries(userFile.providers).filter(([id]) => !(id in runtimeProviders))),
+      {
+        directory: userFile.directory,
+        environment: envValues,
+        localProviderIds: new Set(Object.keys(userFile.providers)),
+        remoteEnvironmentNames: new Map(),
+        inheritedEnvironment: process.env,
+        ...(process.env.HOME ? { home: process.env.HOME } : {}),
+      },
+    ).catch(() => ({ providers: {} as Record<string, unknown> }));
+    const providers: Record<string, Record<string, unknown>> = {
+      ...Object.fromEntries(Object.entries(userTemplate.providers).filter((entry): entry is [string, Record<string, unknown>] => isRecord(entry[1]))),
+      ...runtimeProviders,
+      ...(catalogProviders ?? {}),
+    };
     const target = resolveMemoryCompletionTarget({
-      providers: runtimeProviderMap(runtime),
+      providers,
       envValues,
+      providerKeys: localAuth.apiKeys,
       model: input.model,
     });
-    if (!target) throw new Error("No model provider is available for memory extraction.");
+    if (!target) {
+      throw new Error(input.model
+        ? `No model provider is available for memory extraction for ${input.model.providerId}/${input.model.modelId}. Nothing was sent to another provider.`
+        : "No model provider is available for memory extraction.");
+    }
     const request = buildMemoryProviderRequest(target, input);
     const signal = input.signal ? AbortSignal.any([input.signal, AbortSignal.timeout(20_000)]) : AbortSignal.timeout(20_000);
     const response = await fetchImpl(request.url, { ...request.init, signal });

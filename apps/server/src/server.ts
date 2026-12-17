@@ -2939,6 +2939,7 @@ function createRoutes(
     requireClientScope,
     resolveWorkspaceWithoutBootstrap,
     env,
+    providerCatalog: (workspaceId) => engineV2Preview.memoryProviders(workspaceId),
   });
 
   registerClaudeImportRoutes({

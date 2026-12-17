@@ -44,6 +44,7 @@ interface RegisterMemoryRoutesOptions {
   env?: EnvService;
   memoryRoot?: string;
   completeMemory?: MemoryCompletion;
+  providerCatalog?: (workspaceId: string) => Promise<Record<string, Record<string, unknown>> | null>;
   now?: () => number;
 }
 
@@ -216,6 +217,7 @@ export function registerMemoryRoutes(options: RegisterMemoryRoutesOptions): void
         config,
         workspaceId: workspace.id,
         env: options.env,
+        ...(options.providerCatalog ? { providerCatalog: () => options.providerCatalog!(workspace.id) } : {}),
       });
       decision = await extractMemoryFromExchange({
         exchange: body.exchange,
