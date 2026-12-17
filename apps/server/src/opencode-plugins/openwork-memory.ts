@@ -21,6 +21,11 @@ type TransformMessage = {
   parts?: unknown;
 };
 
+type MessagesTransformInput = {
+  sessionID?: string;
+  model?: { id?: string; providerID?: string };
+};
+
 type MessagesOutput = {
   messages?: unknown;
 };
@@ -43,6 +48,7 @@ type EventInput = {
     type?: string;
     properties?: unknown;
   };
+  model?: { id?: string; providerID?: string };
 };
 
 export type MemoryPluginDependencies = {
@@ -50,6 +56,7 @@ export type MemoryPluginDependencies = {
   env?: NodeJS.ProcessEnv;
   now?: () => number;
   enabledTtlMs?: number;
+  fetchSessionMessages?: (workspaceId: string, sessionID: string) => Promise<Array<{ id: string; role: string; text: string }> | null | undefined>;
 };
 
 const MEMORY_INDEX_MAX_LINES = 200;
@@ -259,6 +266,13 @@ export const OpenWorkMemory = async (factoryInput?: unknown, _options?: unknown,
   const memoryPath = (workspaceId: string, suffix = ""): string => `/workspace/${encodeURIComponent(workspaceId)}/memory${suffix}`;
 
   const fetchSessionMessages = async (workspaceId: string, sessionID: string): Promise<Array<{ id: string; role: string; text: string }>> => {
+    if (dependencies?.fetchSessionMessages) {
+      try {
+        const provided = await dependencies.fetchSessionMessages(workspaceId, sessionID);
+        if (provided) return provided;
+      } catch {
+      }
+    }
     const payload = await requestJson(`/workspace/${encodeURIComponent(workspaceId)}/opencode/session/${encodeURIComponent(sessionID)}/message?limit=12`);
     const list = Array.isArray(payload) ? payload : isRecord(payload) && Array.isArray(payload.data) ? payload.data : [];
     const parsed: Array<{ id: string; role: string; text: string }> = [];
@@ -320,6 +334,8 @@ export const OpenWorkMemory = async (factoryInput?: unknown, _options?: unknown,
   const runIdleExtraction = async (sessionID: string): Promise<void> => {
     const workspaceId = await resolveWorkspaceId();
     if (!workspaceId) return;
+    const model = modelBySession.get(sessionID);
+    if (!model) return;
     const messages = await fetchSessionMessages(workspaceId, sessionID);
     const lastAssistant = [...messages].reverse().find((message) => message.role === "assistant");
     const lastUser = [...messages].reverse().find((message) => message.role === "user");
@@ -334,7 +350,6 @@ export const OpenWorkMemory = async (factoryInput?: unknown, _options?: unknown,
       summaries.length > 0 ? `Tools used:\n${summaries.map((summary) => `- ${summary}`).join("\n")}` : "",
     ].filter(Boolean);
     const exchange = exchangeParts.join("\n\n").slice(-12_000);
-    const model = modelBySession.get(sessionID);
     try {
       await requestJson(memoryPath(workspaceId, "/extract"), {
         method: "POST",
@@ -514,7 +529,7 @@ export const OpenWorkMemory = async (factoryInput?: unknown, _options?: unknown,
       ];
       appendAgentInstructions(output.system, createInstructionSection("memory", sections.join("\n\n")));
     },
-    "experimental.chat.messages.transform": async (_input: unknown, output: MessagesOutput) => {
+    "experimental.chat.messages.transform": async (input: MessagesTransformInput, output: MessagesOutput) => {
       if (!(await memoryEnabled())) return;
       const messages = parseMessages(output);
       if (messages.length === 0) return;
@@ -528,7 +543,11 @@ export const OpenWorkMemory = async (factoryInput?: unknown, _options?: unknown,
       if (lastUserIndex < 0) return;
       const lastUser = messages[lastUserIndex];
       if (!lastUser) return;
-      if (lastUser.sessionID) queryBySession.set(lastUser.sessionID, lastUser.text);
+      const sessionID = lastUser.sessionID ?? (typeof input?.sessionID === "string" && input.sessionID ? input.sessionID : undefined);
+      if (sessionID && input?.model && typeof input.model.id === "string" && typeof input.model.providerID === "string") {
+        modelBySession.set(sessionID, { providerId: input.model.providerID, modelId: input.model.id });
+      }
+      if (sessionID) queryBySession.set(sessionID, lastUser.text);
       const command = detectMemoryCommand(lastUser.text);
       if (!command) return;
       const workspaceId = await resolveWorkspaceId();
@@ -545,7 +564,7 @@ export const OpenWorkMemory = async (factoryInput?: unknown, _options?: unknown,
           break;
         }
       }
-      await handleRemember(workspaceId, lastUser.sessionID, lastUser.text, previousAssistant);
+      await handleRemember(workspaceId, sessionID, lastUser.text, previousAssistant);
     },
     "tool.execute.after": async (input: ToolAfterInput, output: ToolAfterOutput) => {
       if (!(await memoryEnabled())) return;
@@ -569,6 +588,9 @@ export const OpenWorkMemory = async (factoryInput?: unknown, _options?: unknown,
       const sessionID = typeof properties.sessionID === "string" ? properties.sessionID : "";
       const status = isRecord(properties.status) ? properties.status : {};
       if (!sessionID || status.type !== "idle") return;
+      if (input.model && typeof input.model.id === "string" && typeof input.model.providerID === "string") {
+        modelBySession.set(sessionID, { providerId: input.model.providerID, modelId: input.model.id });
+      }
       try {
         await runIdleExtraction(sessionID);
       } catch {
