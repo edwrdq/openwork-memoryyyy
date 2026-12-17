@@ -273,9 +273,12 @@ start_mock_model() {
   # A merge driver runs in a shell of its own, so the key has to come from the
   # env file the way it does on a real machine.
   local file
-  for file in "$CASE_DIR/homelab.env" "$CASE_DIR/pc.env"; do
+  local files=("$@")
+  [ "${#files[@]}" -gt 0 ] || files=("$CASE_DIR/homelab.env" "$CASE_DIR/pc.env")
+  for file in "${files[@]}"; do
+    mkdir -p "$(dirname "$file")"
     cat >>"$file" <<EOF
-OPENWORK_MEMORY_SYNC_BASE_URL=http://127.0.0.1:$MOCK_PORT
+OPENWORK_MEMORY_SYNC_BASE_URL=http://127.0.0.1:$MOCK_PORT${MOCK_BASE_SUFFIX:-}
 OPENWORK_MEMORY_SYNC_MODEL=mock-merge-model
 OPENWORK_MEMORY_SYNC_API_KEY=test-key
 OPENWORK_MEMORY_SYNC_TIMEOUT_MS=5000
@@ -533,6 +536,324 @@ check "no git conflict markers left in the index" \
   bash -c "! grep -qE '^(<<<<<<<|=======|>>>>>>>)' \"$CASE_DIR/pc/work/MEMORY.md\""
 check "homelab also has both new lines" index_has_slug homelab homelab-note
 check "homelab has exactly one base-note line" test "$(index_line_count homelab base-note)" = "1"
+
+
+# --- real setup fixtures: empty bare remote, two temp folders, stub systemctl
+
+real_memory_dir() { printf '%s' "$CASE_DIR/$1/memory"; }
+real_home_dir() { printf '%s' "$CASE_DIR/$1/home"; }
+real_ssh_key() { printf '%s' "$CASE_DIR/$1/home/.ssh/openwork-memory"; }
+real_env_file() { printf '%s' "$CASE_DIR/$1/home/.config/openwork/memory-sync.env"; }
+
+write_stub_systemctl() {
+  mkdir -p "$CASE_DIR/bin"
+  cat >"$CASE_DIR/bin/systemctl" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >>"${SYSTEMCTL_LOG:?}"
+exit 0
+EOF
+  chmod +x "$CASE_DIR/bin/systemctl"
+}
+
+prepare_real_side() {
+  local side="$1"
+  local home
+  home="$(real_home_dir "$side")"
+  mkdir -p "$home/.ssh" "$CASE_DIR/$side/scripts"
+  cp -r "$SOURCE_DIR/." "$CASE_DIR/$side/scripts/"
+  : >"$(real_ssh_key "$side")"
+  chmod 600 "$(real_ssh_key "$side")"
+  write_stub_systemctl
+}
+
+real_script() { printf '%s' "$CASE_DIR/$1/scripts/memory-sync.sh"; }
+
+real_env_run() {
+  local side="$1"; shift
+  local home
+  home="$(real_home_dir "$side")"
+  HOME="$home" \
+    XDG_CONFIG_HOME="$home/.config" \
+    XDG_DATA_HOME="$home/.local/share" \
+    XDG_STATE_HOME="$home/.local/state" \
+    PATH="$CASE_DIR/bin:$PATH" \
+    SYSTEMCTL_LOG="$CASE_DIR/systemctl-$side.log" \
+    OPENWORK_MEMORY_SYNC_MACHINE="$side" \
+    "$@"
+}
+
+real_setup() {
+  local side="$1" remote="$2"
+  local log="$CASE_DIR/setup-$side.log"
+  prepare_real_side "$side"
+  set +e
+  real_env_run "$side" bash "$(real_script "$side")" setup "$remote" "$(real_memory_dir "$side")" >"$log" 2>&1
+  local code=$?
+  set -e
+  say "  (setup $side) exit $code"
+  sed 's/^/  /' "$log"
+  return $code
+}
+
+real_run() {
+  local side="$1"
+  local log="$CASE_DIR/$side-$(date +%s%N).log"
+  set +e
+  real_env_run "$side" bash "$(real_script "$side")" run "$(real_memory_dir "$side")" >"$log" 2>&1
+  local code=$?
+  set -e
+  say "  ($side) exit $code"
+  sed 's/^/  /' "$log"
+  return $code
+}
+
+make_empty_remote_case() {
+  local name="$1"
+  start_case "$name"
+  git init -q --bare "$CASE_DIR/remote.git"
+  git -C "$CASE_DIR/remote.git" symbolic-ref HEAD refs/heads/main
+  REMOTE="$CASE_DIR/remote.git"
+}
+
+add_topic_line() {
+  local side="$1" slug="$2" summary="$3"
+  local mem
+  mem="$(real_memory_dir "$side")"
+  if ! grep -q -- "^- \[$slug\](" "$mem/MEMORY.md"; then
+    printf -- '- [%s](topics/%s.md): %s\n' "$slug" "$slug" "$summary" >>"$mem/MEMORY.md"
+  fi
+}
+
+write_real_topic() {
+  local side="$1" slug="$2" summary="$3" body="$4" updated="${5:-2026-01-01T00:00:00Z}"
+  local mem
+  mem="$(real_memory_dir "$side")"
+  mkdir -p "$mem/topics"
+  cat >"$mem/topics/$slug.md" <<EOF
+---
+type: project
+title: $slug
+summary: $summary
+createdAt: 2026-01-01T00:00:00Z
+updatedAt: $updated
+---
+
+$body
+EOF
+  add_topic_line "$side" "$slug" "$summary"
+}
+
+delete_real_topic() {
+  local side="$1" slug="$2"
+  local mem
+  mem="$(real_memory_dir "$side")"
+  rm -f "$mem/topics/$slug.md"
+  if [ -f "$mem/MEMORY.md" ]; then
+    grep -v -- "^- \[$slug\](" "$mem/MEMORY.md" >"$mem/MEMORY.md.tmp" || true
+    mv "$mem/MEMORY.md.tmp" "$mem/MEMORY.md"
+  fi
+}
+
+real_topic_contains() {
+  local side="$1" slug="$2" needle="$3"
+  grep -qF -- "$needle" "$(real_memory_dir "$side")/topics/$slug.md" 2>/dev/null
+}
+
+real_index_has_slug() {
+  local side="$1" slug="$2"
+  grep -q -- "^- \[$slug\](" "$(real_memory_dir "$side")/MEMORY.md" 2>/dev/null
+}
+
+real_index_line_count() {
+  local side="$1" slug="$2"
+  grep -c -- "^- \[$slug\](" "$(real_memory_dir "$side")/MEMORY.md" 2>/dev/null || true
+}
+
+seed_two_real_machines() {
+  make_empty_remote_case "$1"
+  if ! real_setup homelab "$REMOTE"; then fail "homelab setup failed"; fi
+  if ! real_setup pc "$REMOTE"; then fail "pc setup failed"; fi
+}
+
+start_case "empty remote: setup pushes the first commit and a second machine joins with its own memory"
+make_empty_remote_case "empty-remote-setup"
+if real_setup homelab "$REMOTE"; then pass "homelab setup exited 0"; else fail "homelab setup exited 0"; fi
+check "homelab setup pushed main to the empty remote" bash -c "git -C \"$REMOTE\" rev-parse --verify main >/dev/null 2>&1"
+check "homelab setup did not call the empty remote unreachable" bash -c "! grep -q 'remote unreachable' \"$CASE_DIR/setup-homelab.log\""
+check "homelab setup used the openwork-memory SSH key" bash -c "git -C \"$(real_memory_dir homelab)\" config --get core.sshCommand | grep -qF \"$(real_ssh_key homelab)\""
+check "homelab setup configured the SSH key with -i" bash -c "git -C \"$(real_memory_dir homelab)\" config --get core.sshCommand | grep -q -- ' -i '"
+check "setup invoked the user systemctl for the timer" grep -q -- "--user enable --now openwork-memory-sync.timer" "$CASE_DIR/systemctl-homelab.log"
+
+mkdir -p "$(real_memory_dir pc)/topics"
+cat >"$(real_memory_dir pc)/MEMORY.md" <<'EOF'
+# Memory
+
+- [pc-local](topics/pc-local.md): kept before sync setup
+EOF
+cat >"$(real_memory_dir pc)/topics/pc-local.md" <<'EOF'
+---
+type: project
+title: pc local
+summary: kept before sync setup
+createdAt: 2026-01-01T00:00:00Z
+updatedAt: 2026-01-01T00:00:00Z
+---
+
+Written on pc before joining the remote.
+EOF
+if real_setup pc "$REMOTE"; then pass "second machine setup exited 0"; else fail "second machine setup exited 0"; fi
+check "second machine setup did not refuse unrelated histories" bash -c "! grep -q 'refusing to merge unrelated histories' \"$CASE_DIR/setup-pc.log\""
+check "remote has the second machine's own topic" bash -c "git -C \"$REMOTE\" cat-file -e main:topics/pc-local.md"
+check "second machine index kept both histories" bash -c "git -C \"$REMOTE\" show main:MEMORY.md | grep -q -- '- \[pc-local\]('"
+check "second machine memory folder has its own topic" test -f "$(real_memory_dir pc)/topics/pc-local.md"
+
+start_case "run with an empty remote pushes the first commit instead of reporting unreachable"
+make_empty_remote_case "empty-remote-run"
+prepare_real_side homelab
+mem="$(real_memory_dir homelab)"
+mkdir -p "$mem/topics"
+printf '# Memory\n\n- [first-note](topics/first-note.md): first\n' >"$mem/MEMORY.md"
+cat >"$mem/topics/first-note.md" <<'EOF'
+---
+type: project
+title: first note
+summary: first
+createdAt: 2026-01-01T00:00:00Z
+updatedAt: 2026-01-01T00:00:00Z
+---
+
+First local note.
+EOF
+git -C "$mem" init -q -b main
+git -C "$mem" config user.name "test-homelab"
+git -C "$mem" config user.email "test-homelab@example.com"
+git -C "$mem" add -A
+git -C "$mem" commit -q -m "local memory"
+git -C "$mem" remote add origin "$REMOTE"
+run_out="$CASE_DIR/empty-run.log"
+set +e
+real_env_run homelab bash "$(real_script homelab)" run "$mem" >"$run_out" 2>&1
+run_code=$?
+set -e
+say "  (run empty) exit $run_code"
+sed 's/^/  /' "$run_out"
+check "empty remote run exited 0" test "$run_code" = "0"
+check "empty remote run pushed main" bash -c "git -C \"$REMOTE\" rev-parse --verify main >/dev/null 2>&1"
+check "empty remote run did not report unreachable" bash -c "! grep -q 'remote unreachable' \"$run_out\""
+check "empty remote run pushed the first topic" bash -c "git -C \"$REMOTE\" cat-file -e main:topics/first-note.md"
+
+start_case "new, edited and deleted topics sync in both directions"
+seed_two_real_machines "edit-delete-both"
+write_real_topic homelab shared-h "shared h" "base h" "2026-01-01T00:00:00Z"
+write_real_topic homelab shared-p "shared p" "base p" "2026-01-01T00:00:00Z"
+write_real_topic homelab del-h "del h" "remove h" "2026-01-01T00:00:00Z"
+write_real_topic homelab del-p "del p" "remove p" "2026-01-01T00:00:00Z"
+real_run homelab || fail "seed homelab sync failed"
+real_run pc || fail "seed pc sync failed"
+
+write_real_topic pc shared-p "shared p updated" "pc edited p" "2026-01-02T00:00:00Z"
+delete_real_topic pc del-p
+write_real_topic pc new-p "new p" "pc new topic" "2026-01-02T00:00:00Z"
+real_run pc || fail "pc changes sync failed"
+
+write_real_topic homelab shared-h "shared h updated" "homelab edited h" "2026-01-02T00:00:00Z"
+delete_real_topic homelab del-h
+write_real_topic homelab new-h "new h" "homelab new topic" "2026-01-02T00:00:00Z"
+real_run homelab || fail "homelab changes sync failed"
+real_run pc || fail "pc pull changes failed"
+
+check "pc edit reached homelab" real_topic_contains homelab shared-p "pc edited p"
+check "homelab edit reached pc" real_topic_contains pc shared-h "homelab edited h"
+check "homelab deletion reached pc" bash -c "[ ! -e \"$(real_memory_dir pc)/topics/del-h.md\" ]"
+check "pc deletion reached homelab" bash -c "[ ! -e \"$(real_memory_dir homelab)/topics/del-p.md\" ]"
+check "new pc topic reached homelab" test -f "$(real_memory_dir homelab)/topics/new-p.md"
+check "new homelab topic reached pc" test -f "$(real_memory_dir pc)/topics/new-h.md"
+check "pc index dropped its deleted topic" bash -c "! grep -q -- '^- \[del-p\](' \"$(real_memory_dir pc)/MEMORY.md\""
+check "homelab index dropped its deleted topic" bash -c "! grep -q -- '^- \[del-h\](' \"$(real_memory_dir homelab)/MEMORY.md\""
+
+start_case "a deleted topic stays deleted and its index line is not resurrected by a merge"
+seed_two_real_machines "delete-merge"
+write_real_topic homelab gone-note "gone" "to be deleted" "2026-01-01T00:00:00Z"
+real_run homelab || fail "delete seed homelab sync failed"
+real_run pc || fail "delete seed pc sync failed"
+delete_real_topic homelab gone-note
+write_real_topic homelab homelab-extra "homelab extra" "from homelab" "2026-01-02T00:00:00Z"
+real_run homelab || fail "homelab deletion sync failed"
+write_real_topic pc pc-extra "pc extra" "from pc" "2026-01-02T00:00:00Z"
+real_run pc || fail "pc divergent merge failed"
+real_run homelab || fail "homelab second merge failed"
+
+check "pc topic file stays deleted" bash -c "[ ! -e \"$(real_memory_dir pc)/topics/gone-note.md\" ]"
+check "homelab topic file stays deleted" bash -c "[ ! -e \"$(real_memory_dir homelab)/topics/gone-note.md\" ]"
+check "pc MEMORY.md does not bring the deleted line back" bash -c "! grep -q -- '^- \[gone-note\](' \"$(real_memory_dir pc)/MEMORY.md\""
+check "homelab MEMORY.md does not bring the deleted line back" bash -c "! grep -q -- '^- \[gone-note\](' \"$(real_memory_dir homelab)/MEMORY.md\""
+check "pc merge kept both new topics" bash -c "grep -q -- '^- \[pc-extra\](' \"$(real_memory_dir pc)/MEMORY.md\" && grep -q -- '^- \[homelab-extra\](' \"$(real_memory_dir pc)/MEMORY.md\""
+
+start_case "deleting a topic on one machine keeps the other machine's edit"
+seed_two_real_machines "delete-vs-edit"
+write_real_topic homelab keep-edit "keep edit" "base edit" "2026-01-01T00:00:00Z"
+real_run homelab || fail "edit seed homelab sync failed"
+real_run pc || fail "edit seed pc sync failed"
+delete_real_topic homelab keep-edit
+write_real_topic homelab homelab-side "homelab side" "from homelab" "2026-01-02T00:00:00Z"
+real_run homelab || fail "homelab deletion sync failed"
+write_real_topic pc keep-edit "keep edit" "pc edited the note before the deletion merged" "2026-01-03T00:00:00Z"
+write_real_topic pc pc-side "pc side" "from pc" "2026-01-02T00:00:00Z"
+real_run pc || fail "pc merge of deletion and edit failed"
+real_run homelab || fail "homelab pulls kept edit failed"
+
+check "pc kept the edited topic" real_topic_contains pc keep-edit "pc edited the note"
+check "homelab got the edited topic instead of deleting it" real_topic_contains homelab keep-edit "pc edited the note"
+check "pc index has the edited topic once" test "$(real_index_line_count pc keep-edit)" = "1"
+check "homelab index has the edited topic once" test "$(real_index_line_count homelab keep-edit)" = "1"
+check "pc index still has both side topics" bash -c "grep -q -- '^- \[homelab-side\](' \"$(real_memory_dir pc)/MEMORY.md\" && grep -q -- '^- \[pc-side\](' \"$(real_memory_dir pc)/MEMORY.md\""
+
+start_case "both machines editing one topic merges through a base URL ending in /v1"
+seed_two_real_machines "both-edit-v1"
+write_real_topic homelab both-edit "both edit" "base both" "2026-01-01T00:00:00Z"
+real_run homelab || fail "both-edit seed homelab sync failed"
+real_run pc || fail "both-edit seed pc sync failed"
+write_real_topic homelab both-edit "both edit" "homelab fact lives in the rack" "2026-01-02T00:00:00Z"
+real_run homelab || fail "both-edit homelab edit sync failed"
+write_real_topic pc both-edit "both edit" "pc fact answers on port 8787" "2026-01-03T00:00:00Z"
+cat >"$CASE_DIR/responses.json" <<'EOF'
+["---\ntype: project\ntitle: both-edit\nsummary: both edit\ncreatedAt: 2026-01-01T00:00:00Z\nupdatedAt: 2026-01-03T00:00:00Z\n---\n\nhomelab fact lives in the rack\npc fact answers on port 8787\n"]
+EOF
+MOCK_BASE_SUFFIX=/v1 start_mock_model "$(real_env_file homelab)" "$(real_env_file pc)" || fail "mock server did not start"
+real_run pc || fail "both-edit pc merge failed"
+stop_mock_model
+check "the model endpoint was called once" test "$(mock_request_count)" = "1"
+check "the model request used /v1/chat/completions without doubling /v1" bash -c "grep -q '^/v1/chat/completions$' \"$MOCK_REQUESTS.paths\""
+check "the model request did not use /v1/v1" bash -c "! grep -q '/v1/v1' \"$MOCK_REQUESTS.paths\""
+check "pc merged topic keeps both facts" bash -c "grep -qF 'homelab fact lives in the rack' \"$(real_memory_dir pc)/topics/both-edit.md\" && grep -qF 'pc fact answers on port 8787' \"$(real_memory_dir pc)/topics/both-edit.md\""
+
+start_case "offline edits and deletions sync when the remote comes back"
+seed_two_real_machines "offline-online"
+write_real_topic homelab offline-edit "offline edit" "base offline" "2026-01-01T00:00:00Z"
+write_real_topic homelab offline-del "offline delete" "remove offline" "2026-01-01T00:00:00Z"
+real_run homelab || fail "offline seed homelab sync failed"
+real_run pc || fail "offline seed pc sync failed"
+git -C "$(real_memory_dir homelab)" remote set-url origin "$CASE_DIR/remote.gone"
+write_real_topic homelab offline-edit "offline edit" "edited while offline" "2026-01-02T00:00:00Z"
+delete_real_topic homelab offline-del
+write_real_topic homelab offline-new "offline new" "created while offline" "2026-01-02T00:00:00Z"
+offline_log="$CASE_DIR/offline.log"
+set +e
+real_env_run homelab bash "$(real_script homelab)" run "$(real_memory_dir homelab)" >"$offline_log" 2>&1
+offline_code=$?
+set -e
+say "  (offline) exit $offline_code"
+sed 's/^/  /' "$offline_log"
+check "offline run exited 0" test "$offline_code" = "0"
+check "offline run reported network down" grep -q "remote unreachable" "$offline_log"
+check "offline changes did not reach the remote" bash -c "! git -C \"$REMOTE\" cat-file -e main:topics/offline-new.md 2>/dev/null"
+git -C "$(real_memory_dir homelab)" remote set-url origin "$REMOTE"
+real_run homelab || fail "online homelab sync failed"
+real_run pc || fail "online pc sync failed"
+check "online homelab edit reached pc" real_topic_contains pc offline-edit "edited while offline"
+check "online homelab new topic reached pc" test -f "$(real_memory_dir pc)/topics/offline-new.md"
+check "online homelab deletion reached pc" bash -c "[ ! -e \"$(real_memory_dir pc)/topics/offline-del.md\" ]"
+check "offline deletion line stayed gone on pc" bash -c "! grep -q -- '^- \[offline-del\](' \"$(real_memory_dir pc)/MEMORY.md\""
 
 say ""
 say "passed: $PASS, failed: $FAIL"
