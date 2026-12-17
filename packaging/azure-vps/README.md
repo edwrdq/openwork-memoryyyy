@@ -89,7 +89,8 @@ Or with the Azure CLI:
 ```bash
 az group create -n openwork -l eastus
 az network vnet create -g openwork -n openwork-vnet --subnet-name default
-# Keep outbound access on this subnet; flag name per `az network vnet subnet update --help`
+# Sets the subnet's defaultOutboundAccess property to true (false makes it a
+# private subnet with no internet). Flag checked in Azure CLI 2.94.1.
 az network vnet subnet update -g openwork --vnet-name openwork-vnet -n default \
   --default-outbound-access true
 az vm create -g openwork -n openwork \
@@ -121,8 +122,16 @@ would also fix it, but both cost money.
 
 With no public IP and no SSH, the installer runs through Azure's Run Command.
 Run Command can't show Tailscale's interactive sign-in link, so give the
-installer a key instead. In the Tailscale admin console, open **Settings ›
-Keys › Generate auth key**, making it single-use, and copy it.
+installer a key instead:
+
+1. Open the Tailscale admin console (login.tailscale.com/admin).
+2. Go to **Settings › Keys › Generate auth key**.
+3. Leave **Reusable** off, so it's single-use.
+4. Leave **Ephemeral** off. An ephemeral machine is removed from your
+   tailnet when it goes offline, so you'd lose the URL after a reboot.
+5. Generate the key and copy it (`tskey-auth-…`). Paste it into the command
+   below in place of `tskey-auth-REPLACE`. It's used once and can expire
+   afterwards.
 
 ```bash
 az vm run-command invoke -g openwork -n openwork --command-id RunShellScript \
