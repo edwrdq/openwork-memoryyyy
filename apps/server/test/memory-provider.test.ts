@@ -3,7 +3,7 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
-import { readEngineMemoryProviders } from "../src/engine-v2-preview.js";
+import { generateEngineMemoryText } from "../src/engine-v2-preview.js";
 import type { ServerConfig } from "../src/types.js";
 import {
   createRuntimeMemoryCompletion,
@@ -57,6 +57,7 @@ test("a requested chat model never falls back to another provider", () => {
     },
     openrouter: {
       npm: "@openrouter/ai-sdk-provider",
+      options: { baseURL: "https://openrouter.example.invalid/v1" },
       models: { "openai/gpt-4o": { name: "GPT-4o" } },
     },
   };
@@ -78,7 +79,7 @@ test("a requested chat model never falls back to another provider", () => {
   });
   assert.equal(withLocalKey?.providerId, "openrouter");
   assert.equal(withLocalKey?.credential, "local-key");
-  assert.equal(withLocalKey?.baseUrl, "https://openrouter.ai/api/v1");
+  assert.equal(withLocalKey?.baseUrl, "https://openrouter.example.invalid/v1");
 });
 
 test("memory completion uses a provider added in the UI and skips when the chat provider is unavailable", async (t) => {
@@ -129,64 +130,27 @@ test("memory completion uses a provider added in the UI and skips when the chat 
   assert.equal(calls.length, 0, "the exchange must not be sent to openwork-free or any other provider");
 });
 
-test("memory completion can read the running V2 engine provider catalog without falling back", async (t) => {
-  const { config } = await tempHome(t);
-  const calls: string[] = [];
-  const complete = createRuntimeMemoryCompletion({
-    config,
-    workspaceId: "ws_test",
-    providerCatalog: async () => ({
-      openrouter: {
-        npm: "@openrouter/ai-sdk-provider",
-        options: { baseURL: "https://engine-openrouter.example.invalid/v1", apiKey: "engine-key" },
-        models: { "openai/gpt-4o": { name: "GPT-4o" } },
-      },
-    }),
-    fetchImpl: async (url, init) => {
-      calls.push(String(url));
-      assert.equal(new Headers(init?.headers).get("authorization"), "Bearer engine-key");
-      return Response.json({ choices: [{ message: { content: "saved" } }] });
+test("V2 memory extraction runs through session generate with the system prompt inside the prompt", async () => {
+  const calls: Array<{ path: string; init?: { method?: string; body?: unknown; directory?: string } }> = [];
+  const text = await generateEngineMemoryText({
+    fetchJson: async (path, init) => {
+      calls.push({ path, init });
+      return { status: 200, json: { data: { text: '{"remember":false}' } } };
     },
+  }, {
+    directory: "/workspace/project",
+    sessionId: "ses_chat",
+    prompt: "system prompt\n\nconversation exchange",
   });
-  assert.equal(await complete({
-    system: "sys",
-    prompt: "prompt",
-    model: { providerId: "openrouter", modelId: "openai/gpt-4o" },
-  }), "saved");
-  assert.deepEqual(calls, ["https://engine-openrouter.example.invalid/v1/chat/completions"]);
-});
-
-test("the V2 provider catalog exposes provider endpoints, credentials and upstream model ids", async () => {
-  const providers = await readEngineMemoryProviders({
-    fetchJson: async (path) => {
-      if (path === "/api/provider") {
-        return {
-          status: 200,
-          json: { data: [{ id: "openrouter", name: "OpenRouter", package: "@opencode/ai/providers/openrouter", settings: { baseURL: "https://openrouter.example.invalid/v1", apiKey: "catalog-key" } }] },
-        };
-      }
-      if (path === "/api/model") {
-        return {
-          status: 200,
-          json: { data: [{ id: "openai/gpt-4o", modelID: "gpt-4o-upstream", providerID: "openrouter", name: "GPT-4o" }] },
-        };
-      }
-      return { status: 404, json: null };
-    },
-  }, "/workspace/project");
-  assert.deepEqual(providers, {
-    openrouter: {
-      name: "OpenRouter",
-      npm: "@opencode/ai/providers/openrouter",
-      options: { baseURL: "https://openrouter.example.invalid/v1", apiKey: "catalog-key" },
-      models: { "openai/gpt-4o": { name: "GPT-4o", id: "gpt-4o-upstream" } },
-    },
-  });
-  const target = resolveMemoryCompletionTarget({
-    providers: providers ?? {},
-    envValues: new Map(),
-    model: { providerId: "openrouter", modelId: "openai/gpt-4o" },
-  });
-  assert.equal(target?.modelId, "gpt-4o-upstream");
-  assert.equal(target?.credential, "catalog-key");
+  assert.equal(text, '{"remember":false}');
+  assert.deepEqual(calls, [{
+    path: "/api/session/ses_chat/generate",
+    init: { method: "POST", directory: "/workspace/project", body: { prompt: "system prompt\n\nconversation exchange" }, timeoutMs: 25_000 },
+  }]);
+  await assert.rejects(
+    () => generateEngineMemoryText({
+      fetchJson: async () => ({ status: 503, json: {} }),
+    }, { directory: "/workspace/project", sessionId: "ses_chat", prompt: "prompt" }),
+    /Memory extraction model request failed with status 503/,
+  );
 });

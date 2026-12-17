@@ -17,7 +17,7 @@ import type { ServerConfig, WorkspaceInfo } from "../src/types.js";
 const MEANINGFUL_EXCHANGE =
   "User: We reviewed the Q3 launch plan and decided to move the customer rollout to January.\nAssistant: Noted, the rollout moved to January with the same owners and updated the plan.";
 
-async function fixture(t: TestContext) {
+async function fixture(t: TestContext, extra: Partial<Parameters<typeof registerMemoryRoutes>[0]> = {}) {
   const root = await mkdtemp(join(tmpdir(), "openwork-memory-routes-"));
   t.after(() => rm(root, { recursive: true, force: true }));
   const workspaceRoot = join(root, "project");
@@ -66,6 +66,7 @@ async function fixture(t: TestContext) {
       completionCalls.push({ prompt: input.prompt, system: input.system });
       return completions.shift() ?? JSON.stringify({ remember: false });
     },
+    ...extra,
   });
 
   async function invoke(method: string, path: string, body?: unknown) {
@@ -273,4 +274,43 @@ test("search route returns topic hits before transcript file hits with source ta
   const transcriptHit = body.results.find((result) => result.source === "transcript");
   assert.equal(transcriptHit?.path, "transcripts/chat-1.md");
   assert.ok(body.results.every((result) => typeof result.snippet === "string"));
+});
+
+test("v2 extraction runs through the engine generate path and failures are model_unavailable without fallback", async (t) => {
+  const engineCalls: Array<{ workspaceId: string; sessionId: string; system: string; prompt: string }> = [];
+  let fail = false;
+  const { invoke, completionCalls, nowRef } = await fixture(t, {
+    engineCompleteMemory: async (input) => {
+      engineCalls.push(input);
+      if (fail) throw new Error("The chat's model could not run memory extraction.");
+      return JSON.stringify({ remember: false });
+    },
+  });
+  const first = await invoke("POST", "/workspace/ws_test/memory/extract", {
+    exchange: MEANINGFUL_EXCHANGE,
+    sessionId: "ses_1",
+    model: { providerId: "openrouter", modelId: "openai/gpt-4o" },
+    engine: "v2",
+  });
+  const firstBody = (await first.json()) as { outcome: { remembered: boolean; skipped: string | null } };
+  assert.deepEqual(firstBody.outcome, { remembered: false, skipped: "not_remembered" });
+  assert.equal(engineCalls.length, 1);
+  assert.equal(engineCalls[0]?.workspaceId, "ws_test");
+  assert.equal(engineCalls[0]?.sessionId, "ses_1");
+  assert.match(engineCalls[0]?.system ?? "", /worth remembering long-term/i);
+  assert.match(engineCalls[0]?.prompt ?? "", /Conversation exchange:/);
+  assert.equal(completionCalls.length, 0, "v2 must not use the direct runtime-config completion path");
+
+  nowRef.value = 60_000;
+  fail = true;
+  const failed = await invoke("POST", "/workspace/ws_test/memory/extract", {
+    exchange: MEANINGFUL_EXCHANGE,
+    sessionId: "ses_1",
+    model: { providerId: "openrouter", modelId: "openai/gpt-4o" },
+    engine: "v2",
+  });
+  const failedBody = (await failed.json()) as { outcome: { remembered: boolean; skipped: string | null } };
+  assert.equal(failedBody.outcome.remembered, false);
+  assert.equal(failedBody.outcome.skipped, "model_unavailable");
+  assert.equal(completionCalls.length, 0, "engine failure must not fall back to another provider");
 });

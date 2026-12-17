@@ -270,6 +270,7 @@ test("V2 remember saves a topic and forget removes one", async (t) => {
   assert.equal(extracts[0]?.body?.force, true);
   assert.match(String(extracts[0]?.body?.exchange ?? ""), /remember this: I prefer dark mode/);
   assert.deepEqual(extracts[0]?.body?.model, { providerId: "openrouter", modelId: "openai/gpt-4o" });
+  assert.equal(extracts[0]?.body?.engine, "v2");
 
   f.calls.length = 0;
   f.state.extractOutcome = { outcome: { remembered: false, skipped: "model_unavailable" } };
@@ -308,10 +309,34 @@ test("V2 session end automatically saves a meaningful exchange once with the cha
   assert.match(exchange, /bash: \.\/deploy/);
   assert.equal(first[0]?.body?.sessionId, "ses_1");
   assert.deepEqual(first[0]?.body?.model, { providerId: "openrouter", modelId: "openai/gpt-4o" });
+  assert.equal(first[0]?.body?.engine, "v2");
 
   f.emitEvent({ type: "session.execution.succeeded", data: { sessionID: "ses_1" } });
   await delay(100);
   assert.equal(memoryCalls(f.calls, "POST", "/workspace/ws_test/memory/extract").length, 1);
+});
+
+test("V2 automatic extraction skips turns that were remember or forget commands", async (t) => {
+  const f = await fixture(t);
+  await f.fireContext({ messages: [{ role: "user", content: [{ type: "text", text: "remember this: I prefer dark mode" }] }] });
+  assert.equal(memoryCalls(f.calls, "POST", "/workspace/ws_test/memory/extract").length, 1);
+  f.state.nativeMessages = [
+    { id: "msg_remember_user", type: "user", text: "remember this: I prefer dark mode", time: { created: 1 } },
+    { id: "msg_remember_assistant", type: "assistant", content: [{ type: "text", text: "Saved." }], time: { created: 2 } },
+  ];
+  f.emitEvent({ type: "session.execution.succeeded", data: { sessionID: "ses_1" } });
+  await delay(100);
+  assert.equal(memoryCalls(f.calls, "POST", "/workspace/ws_test/memory/extract").length, 1, "remember must already have saved; automatic extraction must not run");
+
+  const forgetFixture = await fixture(t);
+  await forgetFixture.fireContext({ messages: [{ role: "user", content: [{ type: "text", text: "forget the deployment notes" }] }] });
+  forgetFixture.state.nativeMessages = [
+    { id: "msg_forget_user", type: "user", text: "forget the deployment notes", time: { created: 1 } },
+    { id: "msg_forget_assistant", type: "assistant", content: [{ type: "text", text: "Forgotten." }], time: { created: 2 } },
+  ];
+  forgetFixture.emitEvent({ type: "session.execution.succeeded", data: { sessionID: "ses_1" } });
+  await delay(100);
+  assert.equal(memoryCalls(forgetFixture.calls, "POST", "/workspace/ws_test/memory/extract").length, 0);
 });
 
 test("V2 memory stays off when the feature flag is off", async (t) => {
