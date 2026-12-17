@@ -36,6 +36,7 @@ const server = createServer(async (request, response) => {
   for await (const chunk of request) chunks.push(chunk);
   const body = Buffer.concat(chunks).toString("utf8");
   await appendFile(requestsFile, `${body}\n`);
+  await appendFile(`${requestsFile}.paths`, `${request.url}\n`);
 
   const content = await nextResponse();
   const payload = JSON.stringify({

@@ -18,6 +18,7 @@ set -euo pipefail
 
 SELF="${BASH_SOURCE[0]}"
 SCRIPT_DIR="$(cd "$(dirname "$SELF")" && pwd)"
+SCRIPT_FILE="$SCRIPT_DIR/$(basename "$SELF")"
 BRANCH="main"
 TIMER_NAME="openwork-memory-sync"
 
@@ -51,6 +52,14 @@ run)
   ARG_REMOTE=""
   ARG_DIR="${2:-}"
   ;;
+__setup-user)
+  ARG_REMOTE="${2:-}"
+  ARG_DIR="${3:-}"
+  [ -n "$ARG_REMOTE" ] && [ -n "$ARG_DIR" ] || {
+    echo "memory-sync: internal setup mode is incomplete" >&2
+    exit 2
+  }
+  ;;
 *)
   echo "usage: memory-sync.sh setup <git-remote-url> [path-to-memory-folder]" >&2
   echo "       memory-sync.sh run [path-to-memory-folder]" >&2
@@ -67,6 +76,7 @@ log() { echo "memory-sync: $*"; }
 command -v git >/dev/null 2>&1 || die "git is not installed"
 
 ADMIN=0
+USER_SETUP=0
 REL_PATH=""
 SERVICE_HOME=""
 SERVICE_USER="$(id -un)"
@@ -74,7 +84,18 @@ SERVICE_GROUP="$(id -gn)"
 GIT_ID_NAME="$SERVICE_USER-openwork-memory-sync"
 GIT_ID_EMAIL="$SERVICE_USER@$(hostname -s 2>/dev/null || echo machine)"
 
-if [ "$MODE" = "setup" ]; then
+if [ "$MODE" = "__setup-user" ]; then
+  SERVICE_HOME="$HOME"
+  SERVICE_USER="$(id -un)"
+  SERVICE_GROUP="$(id -gn)"
+  GIT_ID_NAME="$SERVICE_USER-openwork-memory-sync"
+  GIT_ID_EMAIL="$SERVICE_USER@$(hostname -s 2>/dev/null || echo machine)"
+  ENV_FILE="${OPENWORK_MEMORY_SYNC_INNER_ENV_FILE:-}"
+  [ -n "$ENV_FILE" ] || die "missing inner setup env file"
+  MEMORY_DIR="$ARG_DIR"
+  LAUNCHER_DIR=""
+  USER_SETUP=1
+elif [ "$MODE" = "setup" ]; then
   if [ "$(id -u)" -eq 0 ]; then
     ADMIN=1
     SERVICE_USER="${OPENWORK_MEMORY_SYNC_USER:-openwork}"
@@ -100,8 +121,14 @@ else
 fi
 
 case "$ENV_FILE" in /*) ;; *) ENV_FILE="$PWD/$ENV_FILE" ;; esac
-LAUNCHER="$LAUNCHER_DIR/$TIMER_NAME.sh"
-DRIVER_JS="$SCRIPT_DIR/driver/memory-merge.mjs"
+if [ "$USER_SETUP" -eq 1 ]; then
+  LAUNCHER=""
+  DRIVER_JS="${OPENWORK_MEMORY_SYNC_INNER_DRIVER_JS:-}"
+  [ -n "$DRIVER_JS" ] || die "missing inner setup merge driver"
+else
+  LAUNCHER="$LAUNCHER_DIR/$TIMER_NAME.sh"
+  DRIVER_JS="$SCRIPT_DIR/driver/memory-merge.mjs"
+fi
 
 # Environment is optional. With no key, a topic edited on both sides keeps both
 # versions instead of asking a model to merge them. `run` loads it once; merge
@@ -258,6 +285,60 @@ async function topicTimestamp(memoryRoot, slug, path) {
   return "";
 }
 
+function gitShowRef(ref, path) {
+  if (!ref || !path) return null;
+  try {
+    return execFileSync("git", ["show", `${ref}:${path}`], {
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"],
+      maxBuffer: 8 * 1024 * 1024,
+    });
+  } catch {
+    return null;
+  }
+}
+
+function gitHasCommit(ref) {
+  try {
+    execFileSync("git", ["rev-parse", "--verify", "--quiet", `${ref}^{commit}`], {
+      stdio: "ignore",
+    });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function gitMergeBase() {
+  if (!gitHasCommit("HEAD") || !gitHasCommit("MERGE_HEAD")) return null;
+  try {
+    const out = execFileSync("git", ["merge-base", "HEAD", "MERGE_HEAD"], {
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"],
+    }).trim();
+    return out ? out.split(/\s+/)[0] ?? null : null;
+  } catch {
+    return null;
+  }
+}
+
+function topicMetaFromRef(ref, path) {
+  const text = gitShowRef(ref, path);
+  if (text === null) return null;
+  const { fields } = parseFrontmatter(text);
+  return { text, updatedAt: fields.get("updatedAt") ?? "" };
+}
+
+async function topicEditedOnRef(ref, baseRef, path) {
+  if (!ref) return false;
+  const side = gitShowRef(ref, path);
+  if (side === null) return false;
+  if (!baseRef) return true;
+  const base = gitShowRef(baseRef, path);
+  if (base === null) return true;
+  return side !== base;
+}
+
 async function mergeIndex({ base, ours, theirs, memoryRoot }) {
   const parts = await Promise.all([readIfExists(base), readIfExists(ours), readIfExists(theirs)]);
   // git only runs the driver it was configured for and passes each stage on
@@ -279,51 +360,72 @@ async function mergeIndex({ base, ours, theirs, memoryRoot }) {
     real[2] = stages[2];
   }
   const parsed = real.map(parsePointers);
+  const [basePart, oursPart, theirsPart] = parsed;
+  const hasRefs = gitHasCommit("HEAD") && gitHasCommit("MERGE_HEAD");
+  const baseRef = hasRefs ? gitMergeBase() : null;
 
-  // Order: our lines first, in their order, then anything only theirs has.
   const order = [];
   const summaries = new Map();
   const paths = new Map();
+  const updatedAts = new Map();
+  const considered = new Set();
   const passthrough = [];
 
-  const take = (entry, updatedAt) => {
-    const existing = summaries.get(entry.slug);
-    if (existing === undefined) {
-      order.push(entry.slug);
-      summaries.set(entry.slug, entry.summary);
-      paths.set(entry.slug, entry.path);
-      return;
+  const include = async (slug, entry) => {
+    if (considered.has(slug)) return;
+    considered.add(slug);
+    const baseEntry = basePart.pointers.get(slug);
+    const oursEntry = oursPart.pointers.get(slug);
+    const theirsEntry = theirsPart.pointers.get(slug);
+    const inBase = Boolean(baseEntry);
+    const inOurs = Boolean(oursEntry);
+    const inTheirs = Boolean(theirsEntry);
+    const path = entry.path || `topics/${slug}.md`;
+    let keep = false;
+    if (inOurs && inTheirs) {
+      keep = true;
+    } else if (inOurs) {
+      if (!inBase) keep = true;
+      else if (hasRefs) keep = await topicEditedOnRef("HEAD", baseRef, path);
+      else keep = Boolean(oursEntry.summary !== baseEntry?.summary || oursEntry.path !== baseEntry?.path);
+    } else if (inTheirs) {
+      if (!inBase) keep = true;
+      else if (hasRefs) keep = await topicEditedOnRef("MERGE_HEAD", baseRef, path);
+      else keep = Boolean(theirsEntry.summary !== baseEntry?.summary || theirsEntry.path !== baseEntry?.path);
     }
-    if (entry.summary && entry.summary !== existing) {
-      // Different text for the same slug: the newer topic file wins.
-      const known = summaries.get(`${entry.slug}\u0000at`) ?? "";
-      if (updatedAt && (!known || updatedAt > known)) {
-        summaries.set(entry.slug, entry.summary);
-        summaries.set(`${entry.slug}\u0000at`, updatedAt);
+    if (!keep) return;
+
+    let chosen = oursEntry ?? theirsEntry;
+    let updatedAt = "";
+    if (inOurs && inTheirs) {
+      const oursAt = (hasRefs ? topicMetaFromRef("HEAD", path)?.updatedAt : "") || await topicTimestamp(memoryRoot, slug, oursEntry.path);
+      const theirsAt = (hasRefs ? topicMetaFromRef("MERGE_HEAD", path)?.updatedAt : "") || await topicTimestamp(memoryRoot, slug, theirsEntry.path);
+      if ((oursEntry.summary !== theirsEntry.summary || oursEntry.path !== theirsEntry.path)
+        && theirsAt > oursAt) {
+        chosen = theirsEntry;
+        updatedAt = theirsAt;
+      } else {
+        chosen = oursEntry;
+        updatedAt = oursAt >= theirsAt ? oursAt : theirsAt;
       }
+    } else if (inOurs) {
+      updatedAt = (hasRefs ? topicMetaFromRef("HEAD", path)?.updatedAt : "") || await topicTimestamp(memoryRoot, slug, chosen.path);
+    } else {
+      updatedAt = (hasRefs ? topicMetaFromRef("MERGE_HEAD", path)?.updatedAt : "") || await topicTimestamp(memoryRoot, slug, chosen.path);
     }
+    order.push(slug);
+    paths.set(slug, chosen.path);
+    summaries.set(slug, chosen.summary);
+    updatedAts.set(slug, updatedAt);
   };
 
   for (const parsedPart of parsed) {
     for (const line of parsedPart.passthrough) if (!passthrough.includes(line)) passthrough.push(line);
   }
 
-  for (const [side, parsedPart] of parsed.entries()) {
-    for (const [slug, entry] of parsedPart.pointers) {
-      const updatedAt = await topicTimestamp(memoryRoot, slug, entry.path);
-      const isFirstSide = side === 1;
-      if (!isFirstSide && order.includes(slug)) {
-        take(entry, updatedAt);
-        continue;
-      }
-      if (isFirstSide) {
-        take(entry, updatedAt);
-        summaries.set(`${slug}\u0000at`, updatedAt || summaries.get(`${slug}\u0000at`) || "");
-      } else {
-        take(entry, updatedAt);
-      }
-    }
-  }
+  // A slug only in the base was deleted on both sides and stays deleted.
+  for (const [slug, entry] of oursPart.pointers) await include(slug, entry);
+  for (const [slug, entry] of theirsPart.pointers) await include(slug, entry);
 
   const lines = [INDEX_HEADER, ""];
   // A hand call (`merge-driver index FILE FILE FILE`) can leave the stage
@@ -334,8 +436,8 @@ async function mergeIndex({ base, ours, theirs, memoryRoot }) {
     lines.push(line);
   }
   const sorted = [...order].sort((a, b) => {
-    const left = summaries.get(`${a}\u0000at`) ?? "";
-    const right = summaries.get(`${b}\u0000at`) ?? "";
+    const left = updatedAts.get(a) ?? "";
+    const right = updatedAts.get(b) ?? "";
     if (left !== right) return right.localeCompare(left);
     return a.localeCompare(b);
   });
@@ -360,7 +462,11 @@ async function callModel({ system, prompt }) {
   const key = process.env.OPENWORK_MEMORY_SYNC_API_KEY ?? "";
   if (!baseUrl || !model || !key) return null;
   const timeoutMs = Number(process.env.OPENWORK_MEMORY_SYNC_TIMEOUT_MS ?? "") || 30_000;
-  const url = baseUrl.endsWith("/chat/completions") ? baseUrl : `${baseUrl}/v1/chat/completions`;
+  const url = baseUrl.endsWith("/chat/completions")
+    ? baseUrl
+    : baseUrl.endsWith("/v1")
+      ? `${baseUrl}/chat/completions`
+      : `${baseUrl}/v1/chat/completions`;
   const response = await fetch(url, {
     method: "POST",
     headers: { "content-type": "application/json", authorization: `Bearer ${key}` },
@@ -535,13 +641,24 @@ topics/*.md merge=memory-topic
 EOF
 }
 
+# Returns 0 when the branch was fetched, 2 when the remote is reachable but
+# has no such branch yet, and 1 when the remote itself is unreachable.
 fetch_branch() {
-  git fetch --quiet origin "$BRANCH" 2>/dev/null
+  local heads
+  if ! heads="$(git ls-remote --heads origin "$BRANCH" 2>/dev/null)"; then
+    return 1
+  fi
+  if [ -z "$heads" ]; then
+    git update-ref -d "refs/remotes/origin/$BRANCH" 2>/dev/null || true
+    return 2
+  fi
+  git fetch --quiet origin "$BRANCH" 2>/dev/null || return 1
+  return 0
 }
 
 merge_origin() {
   git show-ref --verify --quiet "refs/remotes/origin/$BRANCH" || return 0
-  if git merge --no-edit -q "origin/$BRANCH" >/dev/null; then
+  if git merge --no-edit --allow-unrelated-histories -q "origin/$BRANCH" >/dev/null; then
     return 0
   fi
   resolve_conflicts
@@ -553,19 +670,18 @@ merge_origin() {
 
 commit_all() {
   local message="$1"
-  # Only the tracked index is staged wholesale. Topics are added by name so a
-  # conflict copy sitting in the worktree is never swept in and then conflicts
-  # again on the next merge.
-  git add -- MEMORY.md 2>/dev/null || true
-  git diff --cached --quiet || git -c user.name="$GIT_ID_NAME" -c user.email="$GIT_ID_EMAIL" \
-    commit -q -m "$message" --no-verify
-  stage_new_topics
-  git diff --cached --quiet && return 0
+  git add -- MEMORY.md .gitignore .gitattributes 2>/dev/null || true
+  stage_topic_changes
+  if git diff --cached --quiet; then
+    return 0
+  fi
   git -c user.name="$GIT_ID_NAME" -c user.email="$GIT_ID_EMAIL" \
     commit -q -m "$message" --no-verify
 }
 
-stage_new_topics() {
+stage_topic_changes() {
+  # Tracked edits and deletions under topics/transcripts must be staged too.
+  git add -u -- topics transcripts 2>/dev/null || true
   local file
   while IFS= read -r file; do
     [ -n "$file" ] || continue
@@ -577,6 +693,14 @@ stage_new_topics() {
     esac
     git add -- "$file" 2>/dev/null || true
   done < <(git ls-files --others --exclude-standard -- topics transcripts 2>/dev/null)
+}
+
+configure_ssh_key() {
+  local key="${OPENWORK_MEMORY_SYNC_SSH_KEY:-$SERVICE_HOME/.ssh/openwork-memory}"
+  if [ -r "$key" ]; then
+    git config core.sshCommand "ssh -i $(shell_single_quote "$key") -o IdentitiesOnly=yes"
+    log "using SSH key $key"
+  fi
 }
 
 # A conflicted index is normal here: the topic driver exits non-zero when it
@@ -623,6 +747,23 @@ resolve_conflicts() {
       slug="$(basename "$file" .md)"
       machine="$(machine_name)"
       theirs_copy="topics/$slug.conflict-$machine-$(now_stamp).md"
+      local has_ours=0 has_theirs=0
+      git cat-file -e ":2:$REL_PATH" 2>/dev/null && has_ours=1
+      git cat-file -e ":3:$REL_PATH" 2>/dev/null && has_theirs=1
+      if [ "$has_ours" -eq 1 ] && [ "$has_theirs" -eq 0 ]; then
+        conflict_side "$file" 2 >"$MEMORY_DIR/$file" || true
+        ensure_topic_pointer "$file"
+        git add -- "$file" MEMORY.md
+        log "kept this machine's edited version of $slug; the other machine deleted it"
+        continue
+      fi
+      if [ "$has_ours" -eq 0 ] && [ "$has_theirs" -eq 1 ]; then
+        conflict_side "$file" 3 >"$MEMORY_DIR/$file" || true
+        ensure_topic_pointer "$file"
+        git add -- "$file" MEMORY.md
+        log "kept the other machine's edited version of $slug; this machine deleted it"
+        continue
+      fi
       # %B is gone by now, so recover the other machine's version from git.
       conflict_side "$file" 3 >"$MEMORY_DIR/$theirs_copy" ||
         log "kept only this machine's version of $slug; the other side could not be read"
@@ -656,6 +797,18 @@ append_pointer() {
   printf '%s\n' "- [$name]($file): $summary" >>"$MEMORY_DIR/MEMORY.md"
 }
 
+ensure_topic_pointer() {
+  local file="$1" slug summary
+  case "$file" in topics/*) ;; *) return 0 ;; esac
+  slug="$(basename "$file" .md)"
+  if grep -q -- "^- \[$slug\](" "$MEMORY_DIR/MEMORY.md" 2>/dev/null; then
+    return 0
+  fi
+  summary="$(grep -m1 '^summary:' "$MEMORY_DIR/$file" 2>/dev/null | sed 's/^summary:[[:space:]]*//; s/^"//; s/"$//')"
+  [ -n "$summary" ] || summary="kept from this machine"
+  printf '%s\n' "- [$slug]($file): $summary" >>"$MEMORY_DIR/MEMORY.md"
+}
+
 cmd_run() {
   [ -d "$MEMORY_DIR/.git" ] || die "$MEMORY_DIR is not a synced memory folder; run setup first"
   cd "$MEMORY_DIR"
@@ -666,8 +819,17 @@ cmd_run() {
 
   commit_all "memory sync: local changes from $machine $(now_stamp)"
 
-  if ! fetch_branch; then
+  local fetch_status=0
+  fetch_branch || fetch_status=$?
+  if [ "$fetch_status" -eq 1 ]; then
     log "remote unreachable; ${machine} keeps its commit and retries on the next run"
+    return 0
+  fi
+  if [ "$fetch_status" -eq 2 ]; then
+    log "remote branch $BRANCH does not exist yet; pushing ${machine}'s first commit"
+    if ! git push -q -u origin "$BRANCH" 2>/dev/null; then
+      log "push failed; will retry on the next run"
+    fi
     return 0
   fi
   merge_origin
@@ -677,7 +839,9 @@ cmd_run() {
     return 0
   fi
 
-  if fetch_branch; then
+  local second_fetch=0
+  fetch_branch || second_fetch=$?
+  if [ "$second_fetch" -eq 0 ]; then
     merge_origin
     git push -q origin "$BRANCH" 2>/dev/null || true
   fi
@@ -756,9 +920,22 @@ EOF
   fi
 }
 
-cmd_setup() {
+run_as_service_user() {
+  if command -v runuser >/dev/null 2>&1; then
+    runuser -u "$SERVICE_USER" -- "$@"
+  else
+    local quoted
+    quoted="$(printf '%q ' "$@")"
+    su -s /bin/bash "$SERVICE_USER" -c "$quoted"
+  fi
+}
+
+setup_memory_repo() {
   local remote="$ARG_REMOTE" existing=0
   local probe
+  for probe in MEMORY.md topics transcripts; do
+    [ -e "$MEMORY_DIR/$probe" ] && existing=1
+  done
   mkdir -p "$MEMORY_DIR" "$MEMORY_DIR/topics" "$MEMORY_DIR/transcripts"
 
   if [ -d "$MEMORY_DIR/.git" ]; then
@@ -771,9 +948,6 @@ cmd_setup() {
     log "reusing the git repo already in $MEMORY_DIR"
   else
     cd "$MEMORY_DIR"
-    for probe in MEMORY.md topics transcripts; do
-      [ -e "$probe" ] && existing=1
-    done
     git init -q -b "$BRANCH"
     git remote add origin "$remote"
     if [ "$existing" -eq 1 ]; then
@@ -783,31 +957,10 @@ cmd_setup() {
 
   git symbolic-ref --quiet HEAD >/dev/null || git checkout -q -b "$BRANCH"
 
-  if [ "$ADMIN" -eq 1 ]; then
-    install -d -m 0750 "$(dirname "$ENV_FILE")"
-    if [ ! -f "$ENV_FILE" ]; then
-      cat >"$ENV_FILE" <<'EOF'
-# Optional. Without these, two edits to the same topic keep both copies
-# instead of asking a model to merge them. Any OpenAI-compatible endpoint works.
-# OPENWORK_MEMORY_SYNC_BASE_URL=https://openrouter.ai/api/v1
-# OPENWORK_MEMORY_SYNC_MODEL=google/gemini-2.0-flash-lite-001
-# OPENWORK_MEMORY_SYNC_API_KEY=
-EOF
-      chown "root:$SERVICE_GROUP" "$ENV_FILE"
-      chmod 0640 "$ENV_FILE"
-    fi
-  elif [ ! -f "$ENV_FILE" ]; then
-    install -d -m 0700 "$(dirname "$ENV_FILE")"
-    install -m 0600 /dev/null "$ENV_FILE"
-  fi
-
-  install -m 0755 "$SELF" "$LAUNCHER"
-  DRIVER_JS="$LAUNCHER_DIR/driver/memory-merge.mjs"
-  write_driver "$DRIVER_JS"
-
   write_gitignore
   write_gitattributes
   register_drivers
+  configure_ssh_key
   git config user.name "$GIT_ID_NAME"
   git config user.email "$GIT_ID_EMAIL"
   git config pull.rebase false
@@ -820,12 +973,18 @@ EOF
 
   commit_all "memory sync: memory on this machine"
 
-  if fetch_branch; then
+  local fetch_status=0
+  fetch_branch || fetch_status=$?
+  if [ "$fetch_status" -eq 1 ]; then
+    log "remote unreachable; setup finished, the timer will push when it is"
+  elif [ "$fetch_status" -eq 2 ]; then
+    log "remote branch $BRANCH does not exist yet; pushing the first commit"
+    git push -q -u origin "$BRANCH" 2>/dev/null ||
+      log "could not push yet; the timer will do it once the remote is reachable"
+  else
     merge_origin
     git push -q origin "$BRANCH" 2>/dev/null ||
       log "could not push yet; the timer will do it once the remote is reachable"
-  else
-    log "remote unreachable; setup finished, the timer will push when it is"
   fi
 
   echo ""
@@ -835,7 +994,63 @@ EOF
   echo "topics now:    $(grep -c '^- \[' "$MEMORY_DIR/MEMORY.md" 2>/dev/null || true)"
   echo "model env:     write OPENWORK_MEMORY_SYNC_BASE_URL/MODEL/API_KEY into $ENV_FILE (optional)"
   echo "timer:         $TIMER_NAME, every 5 minutes and at boot"
+}
 
+cmd_setup() {
+  if [ "$USER_SETUP" -eq 1 ]; then
+    setup_memory_repo
+    return 0
+  fi
+
+  if [ "$ADMIN" -eq 1 ]; then
+    install -d -m 0750 -o root -g "$SERVICE_GROUP" "$(dirname "$ENV_FILE")"
+    if [ ! -f "$ENV_FILE" ]; then
+      cat >"$ENV_FILE" <<'EOF'
+# Optional. Without these, two edits to the same topic keep both copies
+# instead of asking a model to merge them. Any OpenAI-compatible endpoint works.
+# OPENWORK_MEMORY_SYNC_BASE_URL=https://openrouter.ai/api/v1
+# OPENWORK_MEMORY_SYNC_MODEL=google/gemini-2.0-flash-lite-001
+# OPENWORK_MEMORY_SYNC_API_KEY=
+EOF
+      chown "root:$SERVICE_GROUP" "$ENV_FILE"
+      chmod 0640 "$ENV_FILE"
+    fi
+
+    install -d -m 0755 "$LAUNCHER_DIR"
+    install -m 0755 "$SCRIPT_FILE" "$LAUNCHER"
+    DRIVER_JS="$LAUNCHER_DIR/driver/memory-merge.mjs"
+    write_driver "$DRIVER_JS"
+
+    if [ -e "$MEMORY_DIR" ]; then
+      chown -R "$SERVICE_USER:$SERVICE_GROUP" "$MEMORY_DIR"
+    else
+      (cd / && run_as_service_user env HOME="$SERVICE_HOME" USER="$SERVICE_USER" LOGNAME="$SERVICE_USER" \
+        mkdir -p "$MEMORY_DIR") 2>/dev/null ||
+        install -d -m 0755 -o "$SERVICE_USER" -g "$SERVICE_GROUP" "$MEMORY_DIR"
+    fi
+
+    (cd / && run_as_service_user env \
+      HOME="$SERVICE_HOME" USER="$SERVICE_USER" LOGNAME="$SERVICE_USER" \
+      XDG_CONFIG_HOME="$SERVICE_HOME/.config" \
+      OPENWORK_MEMORY_SYNC_INNER_ENV_FILE="$ENV_FILE" \
+      OPENWORK_MEMORY_SYNC_INNER_DRIVER_JS="$DRIVER_JS" \
+      bash "$LAUNCHER" __setup-user "$ARG_REMOTE" "$MEMORY_DIR")
+
+    install_timer
+    return 0
+  fi
+
+  if [ ! -f "$ENV_FILE" ]; then
+    install -d -m 0700 "$(dirname "$ENV_FILE")"
+    install -m 0600 /dev/null "$ENV_FILE"
+  fi
+
+  install -d -m 0755 "$LAUNCHER_DIR"
+  install -m 0755 "$SCRIPT_FILE" "$LAUNCHER"
+  DRIVER_JS="$LAUNCHER_DIR/driver/memory-merge.mjs"
+  write_driver "$DRIVER_JS"
+
+  setup_memory_repo
   install_timer
 }
 
@@ -843,7 +1058,7 @@ EOF
 load_env
 
 case "$MODE" in
-setup)
+setup | __setup-user)
   cmd_setup
   ;;
 run)
