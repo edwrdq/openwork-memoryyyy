@@ -64,11 +64,17 @@ openbox --sm-disable >"$STATE_DIR/openbox.log" 2>&1 &
 openbox_pid=$!
 children+=("$openbox_pid")
 
-chromium_bin="$(command -v chromium || command -v chromium-browser || true)"
-if [ -z "$chromium_bin" ] && [ -x "$HOME/.local/bin/chromium" ]; then
-  chromium_bin="$HOME/.local/bin/chromium"
+# Setup names the browser on Ubuntu (Google Chrome). Elsewhere it is Chromium.
+chromium_bin="${OPENWORK_DESKTOP_BROWSER:-}"
+if [ -n "$chromium_bin" ]; then
+  [ -x "$chromium_bin" ] || die "$chromium_bin is missing; run: sudo openwork-vps desktop setup"
+else
+  chromium_bin="$(command -v chromium || command -v chromium-browser || true)"
+  if [ -z "$chromium_bin" ] && [ -x "$HOME/.local/bin/chromium" ]; then
+    chromium_bin="$HOME/.local/bin/chromium"
+  fi
+  [ -n "$chromium_bin" ] || die "chromium is not installed."
 fi
-[ -n "$chromium_bin" ] || die "chromium is not installed."
 # Never pass --no-sandbox: Chromium keeps its native sandbox. The systemd unit
 # runs as openwork and caps the whole desktop service at 2 GB.
 "$chromium_bin" \
