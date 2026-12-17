@@ -415,16 +415,63 @@ chats, watched from the same phone as the web UI. It is off until you run:
 sudo openwork-vps desktop setup
 ```
 
-Setup lists the Arch/CachyOS packages it needs
-(`xorg-server-xvfb`, `openbox`, `chromium`, `xdotool`, `imagemagick`,
-`python`, `x11vnc`, `xorg-xauth`, `openssl`), asks before installing any
-missing ones, and never runs `pacman -Syu`. It asks for a separate virtual
-desktop password (stored only as a scrypt hash) and starts a separate
-`openwork-desktop.service` as the `openwork` user. The service runs Xvfb on
-`:99` at 1280x800, Openbox, Chromium with a persistent profile, and VNC
-listeners bound to `127.0.0.1` only. It is capped at 2 GB and restarts on
-failure without touching `openwork.service`. Chromium keeps its native
-sandbox.
+It works on Ubuntu 24.04 and on Arch-based systems (CachyOS, Arch,
+EndeavourOS). Setup lists the packages it needs, asks before installing any
+missing ones, asks for a separate virtual desktop password (stored only as a
+scrypt hash) and starts `openwork-desktop.service` as the `openwork` user.
+
+| | Ubuntu (`apt`) | Arch-based (`pacman`) |
+| --- | --- | --- |
+| Virtual screen, window manager | `xvfb`, `openbox` | `xorg-server-xvfb`, `openbox` |
+| Browser | `google-chrome-stable` | `chromium` |
+| Input and screenshots | `xdotool`, `imagemagick`, `python3`, `x11-utils` | `xdotool`, `imagemagick`, `python` |
+| Live view, auth | `x11vnc`, `xauth`, `openssl` | `x11vnc`, `xorg-xauth`, `openssl` |
+
+The service runs Xvfb on `:99` at 1280x800, Openbox, the browser with a
+persistent profile, and VNC listeners bound to `127.0.0.1` only. It is capped
+at 2 GB and restarts on failure without touching `openwork.service`. The
+browser keeps its native sandbox.
+
+### On Ubuntu 24.04
+
+On a VM set up with `install.sh` (for example a Google Cloud `e2-standard-4`):
+
+```bash
+sudo openwork-vps desktop setup     # answer y, then choose a password
+sudo openwork-vps desktop status    # service: active, VNC on loopback only
+```
+
+No inbound firewall rule is needed; you reach the live view through the same
+Tailscale URL as the web UI. If the VM was installed before Ubuntu support,
+run the installer again first to get the new scripts.
+
+Setup runs `apt-get update`, then `apt-get install --no-install-recommends`
+for the missing packages only. It never runs `apt upgrade` or `full-upgrade`.
+As with any `apt-get install`, apt also installs dependencies, and may update
+an installed library when a new package requires the newer version. It is
+told not to remove anything.
+
+**Why Google Chrome and not Chromium.** Ubuntu 24.04 ships no Chromium deb:
+`chromium-browser` only installs the snap, which is not a good fit for a
+system service running as a separate user. Chrome is Google's build of
+Chromium, and Ubuntu's AppArmor package already has a profile for
+`/opt/google/chrome/chrome` that allows the user namespaces its sandbox
+needs. A Chromium deb from a third-party source has no such profile, and the
+older setuid sandbox can't work because the service sets `NoNewPrivileges`.
+So Chrome is the option that keeps the sandbox on without weakening any
+system setting. It is proprietary software, available for x86-64 and arm64.
+
+Installing it adds Google's signed apt repository
+(`/etc/apt/sources.list.d/google-chrome.sources`), which setup says before it
+asks. Chrome then updates with your normal system updates.
+`desktop remove` leaves the packages and the repository in place.
+
+### On Arch-based systems
+
+Setup installs with `pacman` and never runs `pacman -Syu`. If pacman can't
+find a package, run `sudo pacman -Syu` yourself, then run setup again.
+
+### Using it
 
 Open a chat in the web UI and choose **Virtual desktop**, then enter the
 desktop password. **Take over** pauses agent input on the server and gives

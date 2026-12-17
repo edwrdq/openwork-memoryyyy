@@ -15,7 +15,12 @@ SOURCE_DIR="${OPENWORK_DESKTOP_SOURCE_DIR:-$LIB_DIR/desktop}"
 TARGET_SESSION="$LIB_DIR/desktop/session.sh"
 NODE_BIN="${NODE_BIN:-$(command -v node || true)}"
 STATE_DIR="${OPENWORK_DESKTOP_STATE_DIR:-/home/openwork/.openwork-desktop}"
-PACKAGES=(xorg-server-xvfb openbox chromium xdotool imagemagick python x11vnc xorg-xauth openssl)
+PACMAN_PACKAGES=(xorg-server-xvfb openbox chromium xdotool imagemagick python x11vnc xorg-xauth openssl)
+# Ubuntu has no Chromium deb (chromium-browser only installs the snap), so the
+# apt path uses Google Chrome. x11-utils provides xwininfo for the input worker.
+APT_PACKAGES=(xvfb openbox google-chrome-stable xdotool imagemagick python3 x11vnc xauth openssl x11-utils)
+CHROME_REPO_URL="https://dl.google.com/linux/chrome-stable/deb/"
+CHROME_KEY_URL="https://dl.google.com/linux/linux_signing_key.pub"
 VNC_VIEW_PORT_DEFAULT=5900
 VNC_CONTROL_PORT_DEFAULT=5901
 DISPLAY_DEFAULT=":99"
@@ -47,6 +52,84 @@ set_env_file() { # set_env_file <file> <name> <value>
 remove_env_file() { # remove_env_file <file> <name>
   [ -f "$1" ] || return 0
   sed -i "/^$2=/d" "$1"
+}
+
+# Sets MISSING to the packages in PACKAGES that are not installed.
+find_missing_pacman() {
+  local missing_raw status
+  set +e
+  missing_raw="$(pacman -T "${PACKAGES[@]}" 2>/dev/null)"
+  status=$?
+  set -e
+  MISSING=()
+  if [ -n "$missing_raw" ]; then
+    read -r -a MISSING <<<"$(printf '%s' "$missing_raw" | tr '\n' ' ')"
+  elif [ "$status" -ne 0 ]; then
+    die "could not check installed packages with pacman; nothing was installed or configured"
+  fi
+}
+find_missing_apt() {
+  local package state status
+  MISSING=()
+  for package in "${PACKAGES[@]}"; do
+    set +e
+    state="$(dpkg-query -W -f='${db:Status-Status}' "$package" 2>/dev/null)"
+    status=$?
+    set -e
+    # dpkg-query exits 1 for a package it has never seen.
+    [ "$status" -le 1 ] || die "could not check installed packages with dpkg-query; nothing was installed or configured"
+    [ "$state" = installed ] || MISSING+=("$package")
+  done
+}
+
+# Google's signed apt repository. The file name matches the one the Chrome
+# package writes for itself, so installing Chrome replaces it instead of adding
+# a second entry for the same repository.
+add_chrome_repo() {
+  local sources_dir="$ROOT/etc/apt/sources.list.d"
+  local key="$ROOT/usr/share/keyrings/google-chrome.asc"
+  local arch
+  # Already configured by an earlier install of Chrome.
+  [ ! -f "$sources_dir/google-chrome.list" ] && [ ! -f "$sources_dir/google-chrome.sources" ] || return 0
+  arch="$(dpkg --print-architecture)"
+  case "$arch" in
+    amd64|arm64) ;;
+    *) die "Google Chrome has no package for $arch; nothing was installed or configured" ;;
+  esac
+  command -v curl >/dev/null 2>&1 || die "curl is missing; re-run the OpenWork installer"
+  install -d -m 0755 "$sources_dir" "$(dirname "$key")"
+  if ! curl -fsSL "$CHROME_KEY_URL" -o "$key.tmp"; then
+    rm -f "$key.tmp"
+    die "could not download Google's signing key; nothing was installed or configured"
+  fi
+  chmod 0644 "$key.tmp"
+  mv "$key.tmp" "$key"
+  cat >"$sources_dir/google-chrome.sources" <<EOF
+Types: deb
+URIs: $CHROME_REPO_URL
+Suites: stable
+Components: main
+Architectures: $arch
+Signed-By: $key
+EOF
+  chmod 0644 "$sources_dir/google-chrome.sources"
+}
+
+install_pacman() {
+  # Never run pacman -Syu here. Install only the missing packages.
+  if ! pacman -S --noconfirm --needed "${MISSING[@]}"; then
+    die "package download or install failed; nothing was configured. Check your network and package database, run 'sudo pacman -Syu' yourself, then re-run: sudo openwork-vps desktop setup"
+  fi
+}
+install_apt() {
+  case " ${MISSING[*]} " in
+    *" google-chrome-stable "*) add_chrome_repo ;;
+  esac
+  # Never run apt upgrade or full-upgrade here. Install only the missing packages.
+  if ! apt-get update \
+    || ! DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends --no-remove "${MISSING[@]}"; then
+    die "package download or install failed; the desktop was not configured. Check your network and the apt errors above, then re-run: sudo openwork-vps desktop setup"
+  fi
 }
 
 write_password_file() {
@@ -83,7 +166,14 @@ cmd_setup() {
 
   [ -f "$ENV_FILE" ] || die "OpenWork is not installed yet. Run the installer first."
   command -v systemctl >/dev/null 2>&1 || die "this needs systemd"
-  command -v pacman >/dev/null 2>&1 || die "desktop setup supports Arch-based systems (CachyOS, Arch, EndeavourOS) with pacman"
+  local pkg
+  if command -v pacman >/dev/null 2>&1; then
+    pkg=pacman; PACKAGES=("${PACMAN_PACKAGES[@]}")
+  elif command -v apt-get >/dev/null 2>&1 && command -v dpkg-query >/dev/null 2>&1; then
+    pkg=apt; PACKAGES=("${APT_PACKAGES[@]}")
+  else
+    die "desktop setup supports Ubuntu (apt) and Arch-based systems such as CachyOS (pacman)"
+  fi
   [ -n "$NODE_BIN" ] && [ -x "$NODE_BIN" ] || die "node is missing; re-run the OpenWork installer"
   local source_unit="$SOURCE_DIR/openwork-desktop.service"
   local source_session="$SOURCE_DIR/session.sh"
@@ -92,29 +182,22 @@ cmd_setup() {
 
   echo "Packages needed for the virtual desktop:"
   printf '  %s\n' "${PACKAGES[@]}"
-  local missing_raw status answer
-  set +e
-  missing_raw="$(pacman -T "${PACKAGES[@]}" 2>/dev/null)"
-  status=$?
-  set -e
-  local missing=()
-  if [ -n "$missing_raw" ]; then
-    read -r -a missing <<<"$(printf '%s' "$missing_raw" | tr '\n' ' ')"
-  elif [ "$status" -ne 0 ]; then
-    die "could not check installed packages with pacman; nothing was installed or configured"
-  fi
-  if [ "${#missing[@]}" -gt 0 ]; then
-    echo "Missing packages: ${missing[*]}"
-    printf 'Install these packages with pacman now? [y/N] '
+  local answer
+  "find_missing_$pkg"
+  if [ "${#MISSING[@]}" -gt 0 ]; then
+    echo "Missing packages: ${MISSING[*]}"
+    if [ "$pkg" = apt ]; then
+      case " ${MISSING[*]} " in
+        *" google-chrome-stable "*) echo "google-chrome-stable comes from Google's apt repository ($CHROME_REPO_URL), which will be added to this machine." ;;
+      esac
+    fi
+    printf 'Install these packages with %s now? [y/N] ' "$pkg"
     IFS= read -r answer || true
     case "${answer:-}" in
       y|Y|yes|YES) ;;
       *) die "cancelled; nothing was installed or configured" ;;
     esac
-    # Never run pacman -Syu here. Install only the missing packages.
-    if ! pacman -S --noconfirm --needed "${missing[@]}"; then
-      die "package download or install failed; nothing was configured. Check your network and package database, run 'sudo pacman -Syu' yourself, then re-run: sudo openwork-vps desktop setup"
-    fi
+    "install_$pkg"
   else
     echo "All required packages are already installed."
   fi
@@ -124,7 +207,13 @@ cmd_setup() {
   for cmd in Xvfb openbox xdotool import identify x11vnc python3 xauth openssl; do
     command -v "$cmd" >/dev/null 2>&1 || missing_cmd+=("$cmd")
   done
-  if ! command -v chromium >/dev/null 2>&1 && ! command -v chromium-browser >/dev/null 2>&1; then
+  local browser=""
+  if [ "$pkg" = apt ]; then
+    command -v xwininfo >/dev/null 2>&1 || missing_cmd+=(xwininfo)
+    # Not chromium-browser: on Ubuntu that is the snap launcher.
+    browser="$(command -v google-chrome-stable || true)"
+    [ -n "$browser" ] || missing_cmd+=(google-chrome-stable)
+  elif ! command -v chromium >/dev/null 2>&1 && ! command -v chromium-browser >/dev/null 2>&1; then
     missing_cmd+=(chromium)
   fi
   if [ "${#missing_cmd[@]}" -gt 0 ]; then
@@ -178,6 +267,7 @@ OPENWORK_DESKTOP_AUTH_FILE=$AUTH_FILE
 OPENWORK_DESKTOP_STATE_DIR=$STATE_DIR
 OPENWORK_DESKTOP_CHROMIUM_DEBUG_PORT=9222
 EOF
+  [ -z "$browser" ] || set_env_file "$DESKTOP_ENV" OPENWORK_DESKTOP_BROWSER "$browser"
   chmod 0640 "$DESKTOP_ENV"
   own root:openwork "$DESKTOP_ENV"
 
