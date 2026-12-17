@@ -1,4 +1,5 @@
 import { cloudComputerCall, cloudComputerFor, cloudComputerJson, startCloudComputerBridge } from "./cloud-computer.js";
+import { registerVpsDesktopRoutes, startVpsDesktopBridge } from "./vps-desktop.js";
 import { invalidateOpenWorkConnectSkillCatalogCache } from "./connect-skill-catalog.js";
 import { createV2SessionHomes, nativeSession, nativeSessionDirectory, readPendingSession } from "./opencode-v2-session-home.js";
 import { createNativeCloudMcpResolver, createRoutedCloudMcpRegistrar } from "./cloud-mcp-v2.js";
@@ -878,6 +879,8 @@ export async function startServer(
     if (config.workspaces.length > 0 || enginePoolForConfig(config)) cloudProviderSync.markReloadPending();
   };
   const stopCloudComputer = await startCloudComputerBridge(config);
+  const vpsDesktop = await startVpsDesktopBridge(config);
+  config.vpsDesktopEnabled = vpsDesktop.enabled;
   const routes = createRoutes(
     config,
     approvals,
@@ -892,14 +895,25 @@ export async function startServer(
     anonymousInference,
     fileSendApprovals,
   );
+  registerVpsDesktopRoutes({
+    routes,
+    config,
+    desktop: vpsDesktop.desktop,
+    jsonResponse,
+    readJsonBody,
+    requireClientScope,
+    ensureWritable,
+  });
 
   const serverOptions: {
     hostname: string;
     port: number;
     fetch: (request: Request) => Response | Promise<Response>;
+    onUpgrade: (request: import("node:http").IncomingMessage, socket: import("node:stream").Duplex, head: Buffer) => Promise<void>;
   } = {
     hostname: config.host,
     port: config.port,
+    onUpgrade: (request, socket, head) => vpsDesktop.handleUpgrade(request, socket, head),
     fetch: async (request: Request) => {
       const url = new URL(request.url);
       const startedAt = Date.now();
@@ -1215,6 +1229,7 @@ export async function startServer(
     anonymousInference.stop();
     cloudProviderSync.stop();
     await engineV2Preview.stop().catch(() => undefined);
+    await vpsDesktop.close().catch(() => undefined);
     await stopCloudComputer();
     engineInstanceReaper.close();
     clearEngineInstanceReaperForConfig(config);
@@ -1320,6 +1335,7 @@ export async function startServer(
       invalidateEngineMcpServerState(config, engineMcpServerState);
       watcherHandle.close();
       reloadBaselineRefreshers.delete(config);
+      await vpsDesktop.close().catch(() => undefined);
       await stopCloudComputer();
       await server.stop();
       await closeComputerSharing(config).catch(() => console.warn("[openwork:computers] shutdown cleanup failed"));
@@ -1579,7 +1595,7 @@ async function forwardOpencodeV2Request(input: {
       readGlobalRuntimeOpencodeConfig(input.config),
       managedDesktopPolicy(input.config).officeVisualReviewEnabled(),
     ]);
-    const value = buildOpenWorkV2Instructions(connectReady, runtimeConfig.managedPrompt, officeVisualReview);
+    const value = buildOpenWorkV2Instructions(connectReady, runtimeConfig.managedPrompt, officeVisualReview, input.config.vpsDesktopEnabled === true);
     const configured = ENGINE_IGNORES_CONFIGURED_INSTRUCTIONS
       ? await readConfiguredInstructions(input.workspace.path).catch(() => undefined)
       : null;
@@ -2939,6 +2955,7 @@ function createRoutes(
     requireClientScope,
     resolveWorkspaceWithoutBootstrap,
     env,
+    engineCompleteMemory: (input) => engineV2Preview.generateMemoryCompletion(input),
   });
 
   registerClaudeImportRoutes({

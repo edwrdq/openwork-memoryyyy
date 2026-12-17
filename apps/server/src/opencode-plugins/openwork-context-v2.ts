@@ -13,6 +13,7 @@ import { addProviderSafeTool } from "./provider-safe-tool-schema.js";
 import { singleActionAsList } from "./browser-tool-args.js";
 import { cloudConnected, groupsUsedIn, scopeRequestTools, sessionGroups } from "./request-tool-scope.js";
 import { nameOpenWork } from "./engine-base-prompt.js";
+import { createMemoryV2, type MemoryV2Context } from "./openwork-memory-v2.js";
 
 const browserResult = z.object({
   content: z.array(z.union([z.object({ type: z.literal("text"), text: z.string() }),
@@ -262,6 +263,7 @@ export default {
       }
     });
 
+    const memory = await createMemoryV2(context as unknown as MemoryV2Context);
     const scoped = {
       bridged: new Set(Object.keys({ ...browserDefinitions, ...computerDefinitions })),
       cloud: new Set(["openwork_drive_upload", "openwork_gmail_draft", "openwork_outlook_draft", "openwork_slack_upload", ...Object.keys(DRIVE_FILE_TOOLS)]),
@@ -285,10 +287,11 @@ export default {
       const [cloud, media] = await Promise.all([open.has("cloud") || cloudReady(), hasMedia && mediaEnabled()]);
       scopeRequestTools(event.tools, scoped, open, cloud);
       if (!media) for (const name of MEDIA_READ_TOOLS) delete event.tools[name];
+      await memory.handleContext(event).catch(() => undefined);
     });
     const stopSkills = await registerCloudSkillDiscovery(context);
     const stopMcpServerSkills = await registerMcpServerSkills(context);
     const stopMcpEvents = await registerMcpEventTool(context, driveCall);
-    return async () => { await scope?.dispose(); await stopMcpEvents(); await stopMcpServerSkills(); await stopSkills(); await singleAction?.dispose(); await registration.dispose(); };
+    return async () => { await memory.dispose(); await scope?.dispose(); await stopMcpEvents(); await stopMcpServerSkills(); await stopSkills(); await singleAction?.dispose(); await registration.dispose(); };
   },
 };

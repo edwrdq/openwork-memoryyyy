@@ -1,0 +1,27 @@
+[Unit]
+Description=OpenWork virtual desktop (Xvfb, Openbox, Chromium, loopback VNC)
+After=network.target
+
+[Service]
+Type=simple
+User=openwork
+Group=openwork
+WorkingDirectory=/home/openwork
+Environment=HOME=/home/openwork
+Environment=PATH=/usr/local/bin:/usr/bin:/bin
+EnvironmentFile=-/etc/openwork/desktop.env
+ExecStart=/usr/local/lib/openwork-vps/desktop/session.sh
+Restart=on-failure
+RestartSec=5
+KillMode=control-group
+TimeoutStopSec=15
+MemoryAccounting=true
+MemoryHigh=1536M
+MemoryMax=2G
+TasksMax=512
+LimitNOFILE=8192
+NoNewPrivileges=true
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

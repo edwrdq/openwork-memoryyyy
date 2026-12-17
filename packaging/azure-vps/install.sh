@@ -122,6 +122,13 @@ fetch openwork-vps /usr/local/bin/openwork-vps
 chmod 0755 /usr/local/bin/openwork-vps
 fetch memory-sync.sh /usr/local/lib/openwork-vps/memory-sync.sh
 chmod 0755 /usr/local/lib/openwork-vps/memory-sync.sh
+install -d /usr/local/lib/openwork-vps/desktop
+fetch desktop/session.sh /usr/local/lib/openwork-vps/desktop/session.sh
+chmod 0755 /usr/local/lib/openwork-vps/desktop/session.sh
+fetch desktop/openwork-desktop.service /usr/local/lib/openwork-vps/desktop/openwork-desktop.service
+chmod 0644 /usr/local/lib/openwork-vps/desktop/openwork-desktop.service
+fetch desktop.sh /usr/local/lib/openwork-vps/desktop.sh
+chmod 0755 /usr/local/lib/openwork-vps/desktop.sh
 fetch systemd/openwork.service /etc/systemd/system/openwork.service
 fetch systemd/openwork-task@.service /etc/systemd/system/openwork-task@.service
 systemctl daemon-reload

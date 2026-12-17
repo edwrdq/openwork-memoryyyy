@@ -173,6 +173,7 @@ export interface EngineV2Preview {
   reloadConfig(timeoutMs: number): Promise<void>;
   refreshProviders(): Promise<void>;
   refreshGatewayInventory(): void;
+  generateMemoryCompletion(input: { workspaceId: string; sessionId: string; system: string; prompt: string }): Promise<string>;
   syncWorkspaceMcp(workspaceId: string, directory: string, options?: { reconnect?: string[]; servers?: string[]; background?: boolean }): Promise<void>;
   settleWorkspaceMcp(workspaceId: string, directory: string, server: string): Promise<void>;
   warmWorkspace(workspaceId: string, directory: string): void;
@@ -482,6 +483,28 @@ export async function readEngineV2NativeProviders(
 ): Promise<Map<string, EngineV2NativeProvider>> {
   const response = await active.fetchJson("/api/integration", { timeoutMs: 10_000 }).catch(() => undefined);
   return response?.status === 200 ? parseEngineV2NativeProviders(response.json) : new Map();
+}
+
+export async function generateEngineMemoryText(
+  active: Pick<ManagedOpencodeV2Server, "fetchJson">,
+  input: { directory: string; sessionId: string; prompt: string },
+): Promise<string> {
+  const response = await active.fetchJson(`/api/session/${encodeURIComponent(input.sessionId)}/generate`, {
+    method: "POST",
+    directory: input.directory,
+    body: { prompt: input.prompt },
+    timeoutMs: 25_000,
+  });
+  if (response.status < 200 || response.status >= 300) {
+    throw new Error(`Memory extraction model request failed with status ${response.status}.`);
+  }
+  const payload = isRecord(response.json) ? response.json : {};
+  const data = isRecord(payload.data) ? payload.data : undefined;
+  const text = data && typeof data.text === "string"
+    ? data.text.trim()
+    : typeof payload.text === "string" ? payload.text.trim() : "";
+  if (!text) throw new Error("Memory extraction model returned no text.");
+  return text;
 }
 
 export async function userConfigProviders(
@@ -1610,5 +1633,14 @@ export function createEngineV2Preview(options: {
         && providerSessionIdentity(current) === providerSessionIdentity(session) ? verified : null;
     },
     refreshGatewayInventory: () => { providerSessionBridge?.invalidateInventory(); },
+    generateMemoryCompletion: async ({ workspaceId, sessionId, system, prompt }) => {
+      const workspace = config.workspaces.find((entry) => entry.id === workspaceId);
+      const active = sidecar;
+      if (!running || !active || !workspace?.path || !sessionId) {
+        throw new Error("No model provider is available for memory extraction.");
+      }
+      const combined = [system.trim(), prompt].filter(Boolean).join("\n\n");
+      return generateEngineMemoryText(active, { directory: workspace.path, sessionId, prompt: combined });
+    },
     syncWorkspaceMcp, settleWorkspaceMcp, warmWorkspace, settleWorkspaceSkills, stop };
 }

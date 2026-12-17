@@ -11,6 +11,7 @@ WorkingDirectory=/home/openwork/workspace
 Environment=HOME=/home/openwork
 Environment=PATH=/usr/local/bin:/usr/bin:/bin
 EnvironmentFile=/etc/openwork/openwork.env
+EnvironmentFile=-/etc/openwork/desktop.env
 ExecStart=/usr/local/bin/node /usr/local/bin/openwork-server web --host 127.0.0.1 --port 8787 --workspace /home/openwork/workspace --no-bootstrap-token
 Restart=always
 RestartSec=5

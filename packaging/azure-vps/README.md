@@ -406,6 +406,38 @@ The file has its own line in `MEMORY.md`, so it shows up in the UI. Open
 `.conflict-` file. To hide it without losing it, rename it to end in
 `.md.keep`; the sync leaves those alone.
 
+## Optional virtual desktop
+
+The server can optionally run a private virtual desktop with Chromium for
+chats, watched from the same phone as the web UI. It is off until you run:
+
+```bash
+sudo openwork-vps desktop setup
+```
+
+Setup lists the Arch/CachyOS packages it needs
+(`xorg-server-xvfb`, `openbox`, `chromium`, `xdotool`, `imagemagick`,
+`python`, `x11vnc`, `xorg-xauth`, `openssl`), asks before installing any
+missing ones, and never runs `pacman -Syu`. It asks for a separate virtual
+desktop password (stored only as a scrypt hash) and starts a separate
+`openwork-desktop.service` as the `openwork` user. The service runs Xvfb on
+`:99` at 1280x800, Openbox, Chromium with a persistent profile, and VNC
+listeners bound to `127.0.0.1` only. It is capped at 2 GB and restarts on
+failure without touching `openwork.service`. Chromium keeps its native
+sandbox.
+
+Open a chat in the web UI and choose **Virtual desktop**, then enter the
+desktop password. **Take over** pauses agent input on the server and gives
+you the desktop; **Give back** returns control; **Stop** ends the current
+action. The live view uses OpenWork's existing sign-in plus the desktop
+password, and its WebSocket checks the browser origin. No Tailscale Funnel
+or `tailscale serve` route changes are made.
+
+```bash
+sudo openwork-vps desktop setup --reset-password
+sudo openwork-vps desktop start | stop | status | remove
+```
+
 ## Day to day
 
 ```bash

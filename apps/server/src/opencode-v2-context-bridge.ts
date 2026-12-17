@@ -28,7 +28,7 @@ import { runMediaTool } from "./media-tools.js";
 
 const contextInput = z.object({ topic: z.enum(OPENWORK_CONTEXT_TOPICS).optional() });
 const requestSchema = z.object({
-  name: z.enum(["openwork_context", "openwork_query", "openwork_execute", "openwork_agents", "openwork_skills", "openwork_skill_read", "openwork_skill_folder", "openwork_mcp_skills", "openwork_mcp_skill_read", "openwork_mcp_events", "openwork_drive_upload", "openwork_gmail_draft", "openwork_outlook_draft", "openwork_slack_upload", "openwork_media_status", "read_audio", "read_video", ASK_WITHOUT_WAITING, ASK_FORM, ...DRIVE_FILE_ACTIONS]),
+  name: z.enum(["openwork_context", "openwork_query", "openwork_execute", "openwork_memory", "openwork_agents", "openwork_skills", "openwork_skill_read", "openwork_skill_folder", "openwork_mcp_skills", "openwork_mcp_skill_read", "openwork_mcp_events", "openwork_drive_upload", "openwork_gmail_draft", "openwork_outlook_draft", "openwork_slack_upload", "openwork_media_status", "read_audio", "read_video", ASK_WITHOUT_WAITING, ASK_FORM, ...DRIVE_FILE_ACTIONS]),
   input: z.unknown(),
   sessionId: z.string().max(256).optional(),
   caller: z.object({
@@ -36,6 +36,29 @@ const requestSchema = z.object({
     callId: z.string().min(1).max(256), agent: z.string().min(1).max(256).optional(),
   }).strict().optional(),
 });
+const memoryBridgeRequestSchema = z.object({
+  method: z.enum(["GET", "POST"]),
+  path: z.string().min(1).max(4096),
+  body: z.record(z.string(), z.unknown()).optional(),
+}).strict();
+function isAllowedMemoryBridgePath(method: "GET" | "POST", path: string): boolean {
+  const rawPath = path.split("?", 2)[0] ?? "";
+  if (!rawPath.startsWith("/") || rawPath.startsWith("//") || rawPath.includes("..") || /%2f|%5c/i.test(rawPath)) return false;
+  let url: URL;
+  try { url = new URL(path, "http://openwork.memory"); } catch { return false; }
+  if (url.origin !== "http://openwork.memory" || url.hash || url.username || url.password) return false;
+  const pathname = url.pathname;
+  if (method === "GET") {
+    if (pathname === "/managed-policy/memory" || pathname === "/workspaces") return true;
+    if (/^\/workspace\/[^/]+\/memory$/.test(pathname)) return true;
+    if (/^\/workspace\/[^/]+\/memory\/search$/.test(pathname)) return true;
+    if (/^\/workspace\/[^/]+\/memory\/[^/]+$/.test(pathname)) return true;
+    if (/^\/workspace\/[^/]+\/opencode\/session(?:\/[^/]+(?:\/message)?)?$/.test(pathname)) return true;
+    return false;
+  }
+  if (/^\/workspace\/[^/]+\/memory\/(?:extract|forget|[a-z0-9]+(?:-[a-z0-9]+)*)$/.test(pathname)) return true;
+  return false;
+}
 const APPROVAL_WAIT_MS = 10 * 60_000;
 const MAX_OPEN_QUESTIONS = 20;
 const DRIVE_FILE_CALL_MS = 15 * 60_000;
@@ -335,6 +358,21 @@ export async function createV2ContextBridge(
           return reply === "always" ? "always" : "once";
         });
       };
+      if (call.name === "openwork_memory") {
+        const input = memoryBridgeRequestSchema.parse(call.input);
+        if (!isAllowedMemoryBridgePath(input.method, input.path)) throw new Error("Memory bridge path is not allowed.");
+        if (input.method === "GET") {
+          if (/^\/workspace\/[^/]+\/opencode\//.test(input.path.split("?", 2)[0] ?? "")) {
+            try {
+              return Response.json(await createV2ReadAdapter((path) => read(path))(input.path));
+            } catch (error) {
+              try { return Response.json(await read(input.path)); } catch { throw error; }
+            }
+          }
+          return Response.json(await read(input.path));
+        }
+        return Response.json(await read(input.path, { method: "POST", body: JSON.stringify(input.body ?? {}) }));
+      }
       if (call.name === "openwork_agents") {
         return Response.json(await read("/experimental/connect/agents"));
       }
