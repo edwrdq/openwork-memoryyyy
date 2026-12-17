@@ -8,6 +8,7 @@ Type=oneshot
 User=openwork
 Group=openwork
 Environment=HOME=/home/openwork
+Environment=PATH=/usr/local/bin:/usr/bin:/bin
 EnvironmentFile=/etc/openwork/openwork.env
 ExecStart=/usr/local/bin/node /usr/local/lib/openwork-vps/run-task.mjs %i
 NoNewPrivileges=true
