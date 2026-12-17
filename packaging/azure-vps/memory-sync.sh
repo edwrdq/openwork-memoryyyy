@@ -51,6 +51,12 @@ run)
   ARG_REMOTE=""
   ARG_DIR="${2:-}"
   ;;
+setup-repo)
+  # Internal: the repo half of `setup`, run as the user who owns the memory
+  # folder so every file and .git object stays theirs.
+  ARG_REMOTE="${2:-}"
+  ARG_DIR="${3:-}"
+  ;;
 *)
   echo "usage: memory-sync.sh setup <git-remote-url> [path-to-memory-folder]" >&2
   echo "       memory-sync.sh run [path-to-memory-folder]" >&2
@@ -100,6 +106,7 @@ else
 fi
 
 case "$ENV_FILE" in /*) ;; *) ENV_FILE="$PWD/$ENV_FILE" ;; esac
+SSH_KEY="${OPENWORK_MEMORY_SYNC_SSH_KEY:-${SERVICE_HOME:-$HOME}/.ssh/openwork-memory}"
 LAUNCHER="$LAUNCHER_DIR/$TIMER_NAME.sh"
 DRIVER_JS="$SCRIPT_DIR/driver/memory-merge.mjs"
 
@@ -535,8 +542,44 @@ topics/*.md merge=memory-topic
 EOF
 }
 
+# The line of git's output that says what went wrong: its first fatal or error
+# line, else its first line.
+git_reason() {
+  local line
+  line="$(grep -m 1 -E '^(fatal|error|ERROR):' <<<"$1")" ||
+    line="$(grep -m 1 -v '^[[:space:]]*$' <<<"$1")"
+  printf '%s' "$line"
+}
+
+FETCH_ERROR=""
 fetch_branch() {
-  git fetch --quiet origin "$BRANCH" 2>/dev/null
+  local err
+  if err="$(git fetch --quiet origin 2>&1)"; then
+    FETCH_ERROR=""
+    return 0
+  fi
+  FETCH_ERROR="$(git_reason "$err")"
+  return 1
+}
+
+PUSH_ERROR=""
+push_branch() {
+  local err
+  if err="$(git push -q origin "$BRANCH" 2>&1)"; then
+    PUSH_ERROR=""
+    return 0
+  fi
+  PUSH_ERROR="$(git_reason "$err")"
+  return 1
+}
+
+is_ssh_remote() {
+  case "$1" in
+  ssh://*) return 0 ;;
+  http://* | https://* | file://* | /*) return 1 ;;
+  *@*:*) return 0 ;;
+  *) return 1 ;;
+  esac
 }
 
 merge_origin() {
@@ -667,19 +710,19 @@ cmd_run() {
   commit_all "memory sync: local changes from $machine $(now_stamp)"
 
   if ! fetch_branch; then
-    log "remote unreachable; ${machine} keeps its commit and retries on the next run"
+    log "remote unreachable (${FETCH_ERROR:-no reason given}); ${machine} keeps its commit and retries on the next run"
     return 0
   fi
   merge_origin
 
-  if ! git push -q origin "$BRANCH" 2>/dev/null; then
-    log "push failed; will retry on the next run"
+  if ! push_branch; then
+    log "push failed (${PUSH_ERROR:-no reason given}); will retry on the next run"
     return 0
   fi
 
   if fetch_branch; then
     merge_origin
-    git push -q origin "$BRANCH" 2>/dev/null || true
+    push_branch || log "push failed (${PUSH_ERROR:-no reason given}); will retry on the next run"
   fi
   return 0
 }
@@ -756,7 +799,7 @@ EOF
   fi
 }
 
-cmd_setup() {
+setup_repo() {
   local remote="$ARG_REMOTE" existing=0
   local probe
   mkdir -p "$MEMORY_DIR" "$MEMORY_DIR/topics" "$MEMORY_DIR/transcripts"
@@ -783,27 +826,11 @@ cmd_setup() {
 
   git symbolic-ref --quiet HEAD >/dev/null || git checkout -q -b "$BRANCH"
 
-  if [ "$ADMIN" -eq 1 ]; then
-    install -d -m 0750 "$(dirname "$ENV_FILE")"
-    if [ ! -f "$ENV_FILE" ]; then
-      cat >"$ENV_FILE" <<'EOF'
-# Optional. Without these, two edits to the same topic keep both copies
-# instead of asking a model to merge them. Any OpenAI-compatible endpoint works.
-# OPENWORK_MEMORY_SYNC_BASE_URL=https://openrouter.ai/api/v1
-# OPENWORK_MEMORY_SYNC_MODEL=google/gemini-2.0-flash-lite-001
-# OPENWORK_MEMORY_SYNC_API_KEY=
-EOF
-      chown "root:$SERVICE_GROUP" "$ENV_FILE"
-      chmod 0640 "$ENV_FILE"
-    fi
-  elif [ ! -f "$ENV_FILE" ]; then
-    install -d -m 0700 "$(dirname "$ENV_FILE")"
-    install -m 0600 /dev/null "$ENV_FILE"
+  if is_ssh_remote "$remote"; then
+    git config core.sshCommand "ssh -i $(shell_single_quote "$SSH_KEY") -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new"
+  else
+    git config --unset core.sshCommand 2>/dev/null || true
   fi
-
-  install -m 0755 "$SELF" "$LAUNCHER"
-  DRIVER_JS="$LAUNCHER_DIR/driver/memory-merge.mjs"
-  write_driver "$DRIVER_JS"
 
   write_gitignore
   write_gitattributes
@@ -822,10 +849,10 @@ EOF
 
   if fetch_branch; then
     merge_origin
-    git push -q origin "$BRANCH" 2>/dev/null ||
-      log "could not push yet; the timer will do it once the remote is reachable"
+    push_branch ||
+      log "could not push yet (${PUSH_ERROR:-no reason given}); the timer will retry"
   else
-    log "remote unreachable; setup finished, the timer will push when it is"
+    log "remote unreachable (${FETCH_ERROR:-no reason given}); the timer will push when it is"
   fi
 
   echo ""
@@ -833,9 +860,75 @@ EOF
   echo "remote:        $remote"
   echo "branch:        $BRANCH"
   echo "topics now:    $(grep -c '^- \[' "$MEMORY_DIR/MEMORY.md" 2>/dev/null || true)"
+}
+
+# A deploy key for the account that runs the sync. ssh only tries its default
+# key names, so git is pointed at this one with core.sshCommand.
+ensure_ssh_key() {
+  is_ssh_remote "$ARG_REMOTE" || return 0
+  if [ ! -f "$SSH_KEY" ]; then
+    command -v ssh-keygen >/dev/null 2>&1 ||
+      die "ssh-keygen is not installed (openssh), so no deploy key can be made for $ARG_REMOTE"
+    if [ "$ADMIN" -eq 1 ]; then
+      install -d -o "$SERVICE_USER" -g "$SERVICE_GROUP" -m 0700 "$(dirname "$SSH_KEY")"
+      runuser -u "$SERVICE_USER" -- ssh-keygen -q -t ed25519 -N '' -f "$SSH_KEY" -C "$(hostname -s)-$SERVICE_USER-openwork-memory"
+    else
+      install -d -m 0700 "$(dirname "$SSH_KEY")"
+      ssh-keygen -q -t ed25519 -N '' -f "$SSH_KEY" -C "$(hostname -s)-$SERVICE_USER-openwork-memory"
+    fi
+    log "created deploy key $SSH_KEY"
+  fi
+  echo ""
+  echo "Add this key to the memory repo: Settings > Deploy keys > Add deploy key,"
+  echo "and tick 'Allow write access'. Sync starts working once it's added."
+  echo ""
+  cat "$SSH_KEY.pub"
+  echo ""
+}
+
+cmd_setup() {
+  if [ "$ADMIN" -eq 1 ]; then
+    install -d -m 0750 "$(dirname "$ENV_FILE")"
+    if [ ! -f "$ENV_FILE" ]; then
+      cat >"$ENV_FILE" <<'EOF'
+# Optional. Without these, two edits to the same topic keep both copies
+# instead of asking a model to merge them. Any OpenAI-compatible endpoint works.
+# OPENWORK_MEMORY_SYNC_BASE_URL=https://openrouter.ai/api/v1
+# OPENWORK_MEMORY_SYNC_MODEL=google/gemini-2.0-flash-lite-001
+# OPENWORK_MEMORY_SYNC_API_KEY=
+EOF
+      chown "root:$SERVICE_GROUP" "$ENV_FILE"
+      chmod 0640 "$ENV_FILE"
+    fi
+  elif [ ! -f "$ENV_FILE" ]; then
+    install -d -m 0700 "$(dirname "$ENV_FILE")"
+    install -m 0600 /dev/null "$ENV_FILE"
+  fi
+
+  install -d -m 0755 "$LAUNCHER_DIR"
+  install -m 0755 "$SELF" "$LAUNCHER"
+  DRIVER_JS="$LAUNCHER_DIR/driver/memory-merge.mjs"
+  write_driver "$DRIVER_JS"
+
+  ensure_ssh_key
+
+  if [ "$ADMIN" -eq 1 ]; then
+    # Everything inside the memory folder belongs to the service user: the
+    # OpenWork server writes there as that user, and so does the timer.
+    # A folder left behind by an earlier root run is handed back first.
+    [ ! -e "$MEMORY_DIR" ] || chown -R "$SERVICE_USER:$SERVICE_GROUP" "$MEMORY_DIR"
+    cd /
+    runuser -u "$SERVICE_USER" -- mkdir -p "$MEMORY_DIR" ||
+      die "$SERVICE_USER cannot create $MEMORY_DIR"
+    runuser -u "$SERVICE_USER" -- env HOME="$SERVICE_HOME" \
+      OPENWORK_MEMORY_SYNC_ENV_FILE="$ENV_FILE" OPENWORK_MEMORY_SYNC_SSH_KEY="$SSH_KEY" \
+      "$LAUNCHER" setup-repo "$ARG_REMOTE" "$MEMORY_DIR"
+  else
+    setup_repo
+  fi
+
   echo "model env:     write OPENWORK_MEMORY_SYNC_BASE_URL/MODEL/API_KEY into $ENV_FILE (optional)"
   echo "timer:         $TIMER_NAME, every 5 minutes and at boot"
-
   install_timer
 }
 
@@ -845,6 +938,9 @@ load_env
 case "$MODE" in
 setup)
   cmd_setup
+  ;;
+setup-repo)
+  setup_repo
   ;;
 run)
   cmd_run

@@ -313,29 +313,23 @@ and the same index, on both machines.
 Create an empty private repo (GitHub is fine) and don't let it initialize with
 a README. Copy its SSH URL, `git@github.com:you/openwork-memory.git`.
 
-#### 2. A read/write deploy key per machine
-
-Each machine gets its own key, so you can revoke one without touching the
-other. On the machine:
-
-```bash
-ssh-keygen -t ed25519 -N '' -f ~/.ssh/openwork-memory -C "$(hostname)-openwork-memory"
-cat ~/.ssh/openwork-memory.pub
-```
-
-Paste that into the repo's **Settings › Deploy keys › Add deploy key** and
-tick **Allow write access**. Do it once per machine with its own `.pub`.
-
-#### 3. Setup on the homelab (server machine)
+#### 2. Setup on the homelab (server machine)
 
 ```bash
 sudo openwork-vps memory-sync setup git@github.com:you/openwork-memory.git
 ```
 
-That is the whole setup. `openwork-vps` is only on the machine where you ran
-the installer, which is why the PC below uses the standalone script instead.
+Setup makes a deploy key for the `openwork` account that runs the server and
+the sync, `/home/openwork/.ssh/openwork-memory`, and prints its public half.
+Paste it into the repo's **Settings › Deploy keys › Add deploy key** and tick
+**Allow write access**. The sync starts working on its next run, within five
+minutes. `openwork-vps` is only on the machine where you ran the installer,
+which is why the PC below uses the standalone script instead.
 
-#### 4. Setup on your PC (desktop app)
+Each machine gets its own key, so you can revoke one without touching the
+other.
+
+#### 3. Setup on your PC (desktop app)
 
 The desktop app keeps its memory in `~/.openwork/memory/`. Download the script
 from this folder and run it as yourself, no sudo:
@@ -347,7 +341,10 @@ chmod +x ~/openwork-memory-sync.sh
 ~/openwork-memory-sync.sh setup git@github.com:you/openwork-memory.git
 ```
 
-#### 5. Pick the model that merges a changed topic
+It makes `~/.ssh/openwork-memory` for your own account and prints it: add it
+as a second deploy key, with write access.
+
+#### 4. Pick the model that merges a changed topic
 
 `MEMORY.md` and `transcripts/` merge without a model. When the same topic was
 edited on both sides, the merge asks a model to combine the two versions. Put
@@ -378,7 +375,7 @@ that off is account-wide: open **openrouter.ai › Settings › Privacy** and se
 Anything whose frontmatter says `sensitive: true` is never sent to a model at
 all; those always take the keep-both path.
 
-#### 6. Reading the log
+#### 5. Reading the log
 
 ```bash
 # homelab, as root
@@ -389,10 +386,11 @@ journalctl --user -u openwork-memory-sync -n 50
 ```
 
 Every run says one of three things: nothing changed, pushed N changes, or
-pulled N changes. A run with no network writes a line and exits 0; it retries
-on the next timer tick.
+pulled N changes. A run that can't reach the remote writes git's reason, such
+as a deploy key that hasn't been added yet, and exits 0; it retries on the next
+timer tick.
 
-#### 7. When a topic can't be merged automatically
+#### 6. When a topic can't be merged automatically
 
 A failed merge never picks a winner. It keeps your version as the topic and
 writes theirs beside it:
