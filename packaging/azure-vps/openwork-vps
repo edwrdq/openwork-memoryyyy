@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Day-to-day commands for the OpenWork VPS. Run with sudo.
 set -euo pipefail
+export PATH="/usr/local/bin:$PATH"
 
 ENV_FILE=/etc/openwork/openwork.env
 TASKS_DIR=/etc/openwork/tasks
@@ -72,7 +73,9 @@ cmd_update() {
   (cd "$tmp" && sha256sum --check --quiet openwork-server.tgz.sha256) || die "checksum mismatch; not installing"
   npm install -g --prefix "$PREFIX" --omit=dev --no-fund --no-audit "$tmp/openwork-server.tgz"
   ln -sf "$PREFIX/bin/openwork-server" /usr/local/bin/openwork-server
-  echo "installed openwork-server $(openwork-server --version)"
+  local version
+  version="$(/usr/local/bin/node /usr/local/bin/openwork-server --version)" || die "openwork-server installed but does not run; see the error above"
+  echo "installed openwork-server $version"
   if systemctl is-enabled --quiet openwork.service 2>/dev/null; then systemctl restart openwork.service; fi
 }
 

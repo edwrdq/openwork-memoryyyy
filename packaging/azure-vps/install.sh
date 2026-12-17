@@ -12,6 +12,9 @@
 #   TS_AUTHKEY=tskey-...           sign Tailscale in without opening a link
 #   OPENWORK_FORK_REPO / OPENWORK_FORK_REF   where to fetch the package and scripts
 set -euo pipefail
+# The Node.js this script installs lives in /usr/local/bin; put it ahead of
+# any other node (a distro package, nvm, an /opt install) for every step.
+export PATH="/usr/local/bin:$PATH"
 
 FORK_REPO="${OPENWORK_FORK_REPO:-edwrdq/openwork-memoryyyy}"
 FORK_REF="${OPENWORK_FORK_REF:-dev}"
@@ -78,7 +81,9 @@ if [ ! -x "$node_dir/bin/node" ]; then
   tmp="$(mktemp -d)"
   curl -fsSL "https://nodejs.org/dist/v$NODE_VERSION/node-v$NODE_VERSION-linux-$node_arch.tar.xz" -o "$tmp/node.tar.xz"
   curl -fsSL "https://nodejs.org/dist/v$NODE_VERSION/SHASUMS256.txt" -o "$tmp/SHASUMS256.txt"
-  (cd "$tmp" && grep " node-v$NODE_VERSION-linux-$node_arch.tar.xz\$" SHASUMS256.txt | sed 's/ node-.*/  node.tar.xz/' | sha256sum --check --quiet)
+  expected="$(awk -v file="node-v$NODE_VERSION-linux-$node_arch.tar.xz" '$2 == file { print $1 }' "$tmp/SHASUMS256.txt")"
+  actual="$(sha256sum "$tmp/node.tar.xz" | cut -d' ' -f1)"
+  [ -n "$expected" ] && [ "$expected" = "$actual" ] || die "Node.js download failed its checksum check"
   tar -xJf "$tmp/node.tar.xz" -C /opt
   rm -rf "$tmp"
 fi
